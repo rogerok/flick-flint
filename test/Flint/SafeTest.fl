@@ -1,0 +1,453 @@
+module Flint.SafeTest exposing (tests)
+
+import Codec
+import Flint.Safe as Safe
+import Gen
+import Json
+import Test
+
+expect_ok : String -> Result Safe.SafeError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+is_schema_err : Result SchemaError a -> Bool
+let is_schema_err res =
+  match res with
+  | Err _ -> true
+  | Ok _ -> false
+
+gen_html_text : Gen.Gen String
+let gen_html_text =
+  Gen.map
+    (String.join "")
+    (Gen.list
+      24
+      (Gen.one_of [
+        "a",
+        "b",
+        "0",
+        " ",
+        "<",
+        ">",
+        "&",
+        "\"",
+        "'",
+        "`",
+        "=",
+        "&amp;",
+        "&lt;",
+        "<script>",
+        "/",
+      ]))
+
+gen_header_dirty : Gen.Gen String
+let gen_header_dirty =
+  Gen.map
+    (String.join "")
+    (Gen.list
+      24
+      (Gen.one_of [
+        "ok",
+        "X-Hdr: 1",
+        " ",
+        "\t",
+        "\r",
+        "\n",
+        "\r\n",
+        "\u{00}",
+        "\u{07}",
+        "\u{1B}",
+        "\u{1F}",
+        "\u{7F}",
+        ";",
+      ]))
+
+gen_csv_cell : Gen.Gen String
+let gen_csv_cell =
+  Gen.map
+    (fun (prefix, tail) -> prefix ++ tail)
+    (Gen.pair (Gen.one_of ["=", "+", "-", "@", "\t", "\r", "a", "1", " ", ""]) (Gen.string 12))
+
+gen_safe_segment : Gen.Gen String
+let gen_safe_segment =
+  Gen.map (String.join "" _) (Gen.list 8 (Gen.one_of ["a", "b", "x", "1", "2", "-", "_"]))
+
+gen_valid_redirect : Gen.Gen String
+let gen_valid_redirect =
+  Gen.map
+    (fun (a, b) -> if a == "" then "/" ++ b else if b == "" then "/" ++ a else "/" ++ a ++ "/" ++ b)
+    (Gen.pair gen_safe_segment gen_safe_segment)
+
+gen_valid_filename : Gen.Gen String
+let gen_valid_filename =
+  Gen.map
+    (fun (stem, ext) -> "file_" ++ stem ++ ext)
+    (Gen.pair gen_safe_segment (Gen.one_of ["", ".txt", ".pdf", ".json", ".csv"]))
+
+html_and_csv_tests : List Test.Test
+let html_and_csv_tests = [
+  Test.test "escape_html and escape_html_attr neutralize XSS payloads in a single pass" (fun () ->
+    Test.all [
+      Test.equal "" (Safe.escape_html ""),
+      Test.equal "hello world" (Safe.escape_html "hello world"),
+      Test.equal
+        "&lt;script&gt;alert(&quot;xss&quot; &amp; &#39;1&#39;)&lt;/script&gt;"
+        (Safe.escape_html "<script>alert(\"xss\" & '1')</script>"),
+      Test.equal "&amp;amp;" (Safe.escape_html "&amp;"),
+      Test.equal
+        "&lt;img src&#61;&#96;x&#96; onerror&#61;&quot;alert(&#39;1&#39;)&quot;&gt;"
+        (Safe.escape_html_attr "<img src=`x` onerror=\"alert('1')\">"),
+      Test.equal "a&#96;b&#61;c" (Safe.escape_html_attr "a`b=c"),
+    ]
+  ),
+  Test.test
+    "html_to_text strips tags, respects quoted attributes, and decodes entities once"
+    (fun () ->
+      Test.all [
+        Test.equal "" (Safe.html_to_text ""),
+        Test.equal "Hello & welcome!" (Safe.html_to_text "<p>Hello &amp; <b>welcome</b>!</p>"),
+        Test.equal
+          "safe link"
+          (Safe.html_to_text "<a title=\"1 > 0\" data-x='a > b'>safe link</a>"),
+        Test.equal "<>&\"' " (Safe.html_to_text "&lt;&gt;&amp;&quot;&#39;&nbsp;"),
+        Test.equal "&lt;script&gt;" (Safe.html_to_text "&amp;lt;script&amp;gt;"),
+        Test.equal
+          "<script>alert(1)</script>"
+          (Safe.html_to_text "&lt;script&gt;alert(1)&lt;/script&gt;"),
+        Test.equal "hello " (Safe.html_to_text "hello <img src=x onerror=alert(1)"),
+        Test.equal "a &unknown; b & c" (Safe.html_to_text "a &unknown; b & c"),
+      ]
+    ),
+  Test.test "escape_csv_formula neutralizes OWASP trigger prefixes only" (fun () ->
+    Test.all [
+      Test.equal "" (Safe.escape_csv_formula ""),
+      Test.equal "hello" (Safe.escape_csv_formula "hello"),
+      Test.equal "123.45" (Safe.escape_csv_formula "123.45"),
+      Test.equal "a=b" (Safe.escape_csv_formula "a=b"),
+      Test.equal "'=SUM(A1:A10)" (Safe.escape_csv_formula "=SUM(A1:A10)"),
+      Test.equal "'+1+1" (Safe.escape_csv_formula "+1+1"),
+      Test.equal "'-2+3" (Safe.escape_csv_formula "-2+3"),
+      Test.equal "'@SUM(1+1)" (Safe.escape_csv_formula "@SUM(1+1)"),
+      Test.equal "'\t=1" (Safe.escape_csv_formula "\t=1"),
+      Test.equal "'\r=1" (Safe.escape_csv_formula "\r=1"),
+    ]
+  ),
+]
+
+redirect_tests : List Test.Test
+let redirect_tests = [
+  Test.test
+    "parse_redirect_path accepts safe relative paths and rejects open-redirect vectors"
+    (fun () ->
+      expect_ok "root" (Safe.parse_redirect_path "/") (fun root ->
+        expect_ok "dash" (Safe.parse_redirect_path "/dashboard?tab=billing#top") (fun dash ->
+          Test.all [
+            Test.equal "/" (Safe.redirect_path_value root),
+            Test.equal "/" (display root),
+            Test.equal "SafeRedirectPath(\"/\")" (show root),
+            Test.equal "/dashboard?tab=billing#top" (Safe.redirect_path_value dash),
+            Test.equal LT (compare root dash),
+            Test.equal (hash dash) (hash dash),
+            Test.equal (Err (Safe.UnsafeRedirect "")) (Safe.parse_redirect_path ""),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "dashboard"))
+              (Safe.parse_redirect_path "dashboard"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "//evil.com"))
+              (Safe.parse_redirect_path "//evil.com"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "///evil.com"))
+              (Safe.parse_redirect_path "///evil.com"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "/\\evil.com"))
+              (Safe.parse_redirect_path "/\\evil.com"),
+            Test.equal (Err (Safe.UnsafeRedirect "/a\\b")) (Safe.parse_redirect_path "/a\\b"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "https://evil.com"))
+              (Safe.parse_redirect_path "https://evil.com"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "javascript:alert(1)"))
+              (Safe.parse_redirect_path "javascript:alert(1)"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "/ok\r\nSet-Cookie:x"))
+              (Safe.parse_redirect_path "/ok\r\nSet-Cookie:x"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "/ok\u{00}"))
+              (Safe.parse_redirect_path "/ok\u{00}"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "/\t/evil.com"))
+              (Safe.parse_redirect_path "/\t/evil.com"),
+            Test.equal
+              (Err (Safe.UnsafeRedirect "/ok\u{7F}"))
+              (Safe.parse_redirect_path "/ok\u{7F}"),
+          ]
+        )
+      )
+    ),
+]
+
+filename_tests : List Test.Test
+let filename_tests = [
+  Test.test
+    "parse_filename accepts safe single names and rejects traversal, controls, and reserved names"
+    (fun () ->
+      let max_ok = String.repeat 255 "a"
+      let over_max = String.repeat 256 "a"
+      let utf8_ok = String.repeat 127 "é"
+      let utf8_over = String.repeat 128 "é"
+      expect_ok "report" (Safe.parse_filename "report-2026.pdf") (fun report ->
+        expect_ok "dotfile" (Safe.parse_filename ".gitignore") (fun dotfile ->
+          expect_ok "max_ok" (Safe.parse_filename max_ok) (fun max_file ->
+            expect_ok "utf8_ok" (Safe.parse_filename utf8_ok) (fun utf8_file ->
+              expect_ok "com0" (Safe.parse_filename "COM0.txt") (fun com0 ->
+                expect_ok "console" (Safe.parse_filename "console.log") (fun console ->
+                  Test.all [
+                    Test.equal "report-2026.pdf" (Safe.filename_value report),
+                    Test.equal "report-2026.pdf" (display report),
+                    Test.equal "SafeFilename(\"report-2026.pdf\")" (show report),
+                    Test.equal LT (compare dotfile report),
+                    Test.equal (hash report) (hash report),
+                    Test.equal max_ok (Safe.filename_value max_file),
+                    Test.equal utf8_ok (Safe.filename_value utf8_file),
+                    Test.equal "COM0.txt" (Safe.filename_value com0),
+                    Test.equal "console.log" (Safe.filename_value console),
+                    Test.equal (Err (Safe.UnsafeFilename "")) (Safe.parse_filename ""),
+                    Test.equal (Err (Safe.UnsafeFilename over_max)) (Safe.parse_filename over_max),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename utf8_over))
+                      (Safe.parse_filename utf8_over),
+                    Test.equal (Err (Safe.UnsafeFilename "../a")) (Safe.parse_filename "../a"),
+                    Test.equal (Err (Safe.UnsafeFilename "a/b")) (Safe.parse_filename "a/b"),
+                    Test.equal (Err (Safe.UnsafeFilename "a\\b")) (Safe.parse_filename "a\\b"),
+                    Test.equal (Err (Safe.UnsafeFilename ".")) (Safe.parse_filename "."),
+                    Test.equal (Err (Safe.UnsafeFilename "..")) (Safe.parse_filename ".."),
+                    Test.equal (Err (Safe.UnsafeFilename "foo.")) (Safe.parse_filename "foo."),
+                    Test.equal (Err (Safe.UnsafeFilename "foo ")) (Safe.parse_filename "foo "),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "a\u{00}b"))
+                      (Safe.parse_filename "a\u{00}b"),
+                    Test.equal (Err (Safe.UnsafeFilename "a\nb")) (Safe.parse_filename "a\nb"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "a\u{1F}b"))
+                      (Safe.parse_filename "a\u{1F}b"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "a\u{7F}b"))
+                      (Safe.parse_filename "a\u{7F}b"),
+                    Test.equal (Err (Safe.UnsafeFilename "CON")) (Safe.parse_filename "CON"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "con.txt"))
+                      (Safe.parse_filename "con.txt"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "Con.tar.gz"))
+                      (Safe.parse_filename "Con.tar.gz"),
+                    Test.equal (Err (Safe.UnsafeFilename "PRN")) (Safe.parse_filename "PRN"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "aux.json"))
+                      (Safe.parse_filename "aux.json"),
+                    Test.equal (Err (Safe.UnsafeFilename "NUL")) (Safe.parse_filename "NUL"),
+                    Test.equal (Err (Safe.UnsafeFilename "COM1")) (Safe.parse_filename "COM1"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "com9.csv"))
+                      (Safe.parse_filename "com9.csv"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "LPT1.log"))
+                      (Safe.parse_filename "LPT1.log"),
+                    Test.equal (Err (Safe.UnsafeFilename "lpt9")) (Safe.parse_filename "lpt9"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "CON .txt"))
+                      (Safe.parse_filename "CON .txt"),
+                  ]
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+]
+
+header_csp_hsts_tests : List Test.Test
+let header_csp_hsts_tests = [
+  Test.test
+    "sanitize_header_value strips CR, LF, NUL, controls, and DEL while keeping HTAB"
+    (fun () ->
+      Test.all [
+        Test.equal "okSet-Cookie: evil=1" (Safe.sanitize_header_value "ok\r\nSet-Cookie: evil=1"),
+        Test.equal "a\tb c" (Safe.sanitize_header_value "a\tb\u{00}\u{07}\u{1F}\u{7F} c"),
+        Test.equal "" (Safe.sanitize_header_value "\r\n\u{00}\u{7F}"),
+      ]
+    ),
+  Test.test "Csp builds safe policies and rejects empty directives and header injection" (fun () ->
+    let built =
+      Safe.csp_empty
+      |> Safe.csp_directive "default-src" ["'self'"]
+      |> Result.bind (Safe.csp_directive "img-src" ["'self'", "data:", "https:"])
+      |> Result.bind (Safe.csp_directive "upgrade-insecure-requests" [])
+    expect_ok "csp" built (fun policy ->
+      let expected = "default-src 'self'; img-src 'self' data: https:; upgrade-insecure-requests"
+      Test.all [
+        Test.equal "" (Safe.csp_to_header Safe.csp_empty),
+        Test.equal expected (Safe.csp_to_header policy),
+        Test.equal expected (display policy),
+        Test.equal ("Csp(" ++ show expected ++ ")") (show policy),
+        Test.equal policy policy,
+        Test.equal (Err Safe.EmptyDirective) (Safe.csp_directive "" ["'self'"] Safe.csp_empty),
+        Test.equal
+          (Err Safe.EmptyDirective)
+          (Safe.csp_directive "default-src" ["'self'", ""] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "default-src\r\nX-Evil: 1"))
+          (Safe.csp_directive "default-src\r\nX-Evil: 1" ["'self'"] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "default-src; evil"))
+          (Safe.csp_directive "default-src; evil" ["'self'"] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "https://a.com; script-src 'unsafe-inline'"))
+          (Safe.csp_directive
+            "img-src"
+            ["https://a.com; script-src 'unsafe-inline'"]
+            Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "https://a.com\r\nSet-Cookie: x=1"))
+          (Safe.csp_directive "img-src" ["https://a.com\r\nSet-Cookie: x=1"] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "https://a.com\u{00}"))
+          (Safe.csp_directive "img-src" ["https://a.com\u{00}"] Safe.csp_empty),
+      ]
+    )
+  ),
+  Test.test "Hsts formats RFC 6797 headers and rejects negative max_age" (fun () ->
+    expect_ok "h0" (Safe.hsts 0 false false) (fun h0 ->
+      expect_ok "h1" (Safe.hsts 31536000 true false) (fun h1 ->
+        expect_ok "h2" (Safe.hsts 31536000 true true) (fun h2 ->
+          expect_ok "h3" (Safe.hsts 600 false true) (fun h3 ->
+            Test.all [
+              Test.equal "max-age=0" (Safe.hsts_to_header h0),
+              Test.equal "max-age=31536000; includeSubDomains" (Safe.hsts_to_header h1),
+              Test.equal "max-age=31536000; includeSubDomains; preload" (Safe.hsts_to_header h2),
+              Test.equal "max-age=600; preload" (Safe.hsts_to_header h3),
+              Test.equal "max-age=31536000; includeSubDomains; preload" (display h2),
+              Test.equal "Hsts(\"max-age=0\")" (show h0),
+              Test.equal h1 h1,
+              Test.equal (Err (Safe.NegativeMaxAge (-1))) (Safe.hsts (-1) true true),
+            ]
+          )
+        )
+      )
+    )
+  ),
+]
+
+codec_tests : List Test.Test
+let codec_tests = [
+  Test.test
+    "redirect_path_json and filename_json round-trip valid values and reject attacks"
+    (fun () ->
+      expect_ok "path" (Safe.parse_redirect_path "/app/settings") (fun path ->
+        expect_ok "file" (Safe.parse_filename "export.csv") (fun file ->
+          Test.all [
+            Test.equal (Ok path) (roundtrip_json Safe.redirect_path_json path),
+            Test.equal (Ok file) (roundtrip_json Safe.filename_json file),
+            Test.is_true
+              "open redirect JSON rejected"
+              (is_schema_err (decode_json_str Safe.redirect_path_json "\"//evil.com\"")),
+            Test.is_true
+              "external URL JSON rejected"
+              (is_schema_err (decode_json_str Safe.redirect_path_json "\"https://evil.com\"")),
+            Test.is_true
+              "traversal filename JSON rejected"
+              (is_schema_err (decode_json_str Safe.filename_json "\"../secret.txt\"")),
+            Test.is_true
+              "reserved filename JSON rejected"
+              (is_schema_err (decode_json_str Safe.filename_json "\"CON.txt\"")),
+          ]
+        )
+      )
+    ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "escape_html never emits raw '<' or '>' and round-trips through html_to_text"
+    gen_html_text
+    (fun raw ->
+      let escaped = Safe.escape_html raw
+      let attr_escaped = Safe.escape_html_attr raw
+      Test.all [
+        Test.is_true "no raw <" (not (String.contains "<" escaped)),
+        Test.is_true "no raw >" (not (String.contains ">" escaped)),
+        Test.equal raw (Safe.html_to_text escaped),
+        Test.is_true "attr no raw <" (not (String.contains "<" attr_escaped)),
+        Test.is_true "attr no raw >" (not (String.contains ">" attr_escaped)),
+        Test.is_true "attr no raw `" (not (String.contains "`" attr_escaped)),
+        Test.is_true "attr no raw =" (not (String.contains "=" attr_escaped)),
+      ]
+    ),
+  Test.property
+    "escape_csv_formula output never begins with an OWASP formula trigger"
+    gen_csv_cell
+    (fun raw ->
+      let safe = Safe.escape_csv_formula raw
+      Test.all [
+        Test.is_true "not starting with =" (not (String.starts_with "=" safe)),
+        Test.is_true "not starting with +" (not (String.starts_with "+" safe)),
+        Test.is_true "not starting with -" (not (String.starts_with "-" safe)),
+        Test.is_true "not starting with @" (not (String.starts_with "@" safe)),
+        Test.is_true "not starting with tab" (not (String.starts_with "\t" safe)),
+        Test.is_true "not starting with CR" (not (String.starts_with "\r" safe)),
+      ]
+    ),
+  Test.property
+    "sanitize_header_value never contains CR, LF, NUL, or DEL and is idempotent"
+    gen_header_dirty
+    (fun raw ->
+      let clean = Safe.sanitize_header_value raw
+      Test.all [
+        Test.is_true "no CR" (not (String.contains "\r" clean)),
+        Test.is_true "no LF" (not (String.contains "\n" clean)),
+        Test.is_true "no NUL" (not (String.contains "\u{00}" clean)),
+        Test.is_true "no DEL" (not (String.contains "\u{7F}" clean)),
+        Test.equal clean (Safe.sanitize_header_value clean),
+      ]
+    ),
+  Test.property
+    "redirect_path_json round-trips valid SafeRedirectPath values"
+    gen_valid_redirect
+    (fun raw ->
+      expect_ok "redir" (Safe.parse_redirect_path raw) (fun path ->
+        Test.all [
+          Test.equal raw (Safe.redirect_path_value path),
+          Test.equal (Ok path) (roundtrip_json Safe.redirect_path_json path),
+        ]
+      )
+    ),
+  Test.property "filename_json round-trips valid SafeFilename values" gen_valid_filename (fun raw ->
+    expect_ok "fname" (Safe.parse_filename raw) (fun file ->
+      Test.all [
+        Test.equal raw (Safe.filename_value file),
+        Test.equal (Ok file) (roundtrip_json Safe.filename_json file),
+      ]
+    )
+  ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "html and csv" html_and_csv_tests,
+  Test.group "redirect paths" redirect_tests,
+  Test.group "filenames" filename_tests,
+  Test.group "headers, csp, and hsts" header_csp_hsts_tests,
+  Test.group "json codecs" codec_tests,
+  Test.group "properties" property_tests,
+]

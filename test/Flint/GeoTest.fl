@@ -1,0 +1,607 @@
+module Flint.GeoTest exposing (tests)
+
+import Codec
+import Flint.Geo as Geo
+import Flint.Internal.Math as Math
+import Flint.Units as Units
+import Flint.Units.Length as Length
+import Gen
+import Json
+import Test
+
+expect_ok : String -> Result Geo.GeoError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+expect_ok2 :
+  String ->
+  Result Geo.GeoError a ->
+  Result Geo.GeoError b ->
+  (a -> b -> Test.Assertion) ->
+  Test.Assertion
+let expect_ok2 label res_a res_b check =
+  match (res_a, res_b) with
+  | (Ok a, Ok b) -> check a b
+  | (Err err, _) -> Test.is_true (label ++ " (a): unexpected error " ++ show err) false
+  | (_, Err err) -> Test.is_true (label ++ " (b): unexpected error " ++ show err) false
+
+expect_ok3 :
+  String ->
+  Result Geo.GeoError a ->
+  Result Geo.GeoError b ->
+  Result Geo.GeoError c ->
+  (a -> b -> c -> Test.Assertion) ->
+  Test.Assertion
+let expect_ok3 label res_a res_b res_c check =
+  match (res_a, res_b, res_c) with
+  | (Ok a, Ok b, Ok c) -> check a b c
+  | (Err err, _, _) -> Test.is_true (label ++ " (a): unexpected error " ++ show err) false
+  | (_, Err err, _) -> Test.is_true (label ++ " (b): unexpected error " ++ show err) false
+  | (_, _, Err err) -> Test.is_true (label ++ " (c): unexpected error " ++ show err) false
+
+expect_len : String -> Result Units.UnitError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_len label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected length error " ++ show err) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+is_schema_err : Result SchemaError a -> Bool
+let is_schema_err res =
+  match res with
+  | Err _ -> true
+  | Ok _ -> false
+
+gen_lat_deg : Gen.Gen Float
+let gen_lat_deg = Gen.number (-90.0) 90.0
+
+gen_non_polar_lat_deg : Gen.Gen Float
+let gen_non_polar_lat_deg = Gen.number (-85.0) 85.0
+
+gen_lon_deg : Gen.Gen Float
+let gen_lon_deg = Gen.number (-180.0) 180.0
+
+gen_coord_pair : Gen.Gen (Float, Float)
+let gen_coord_pair = Gen.pair gen_lat_deg gen_lon_deg
+
+gen_non_polar_coord_pair : Gen.Gen (Float, Float)
+let gen_non_polar_coord_pair = Gen.pair gen_non_polar_lat_deg gen_lon_deg
+
+constructor_and_instance_tests : List Test.Test
+let constructor_and_instance_tests = [
+  Test.test "latitude and longitude bounds, -0.0 normalization, and errors" (fun () ->
+    expect_ok2 "lat_zeros" (Geo.latitude 0.0) (Geo.latitude (-0.0)) (fun la0 la_nz ->
+      expect_ok2 "lon_zeros" (Geo.longitude 0.0) (Geo.longitude (-0.0)) (fun lo0 lo_nz ->
+        expect_ok2 "lat_ext" (Geo.latitude (-90.0)) (Geo.latitude 90.0) (fun south north ->
+          expect_ok2 "lon_ext" (Geo.longitude (-180.0)) (Geo.longitude 180.0) (fun west east ->
+            Test.all [
+              Test.equal la0 la_nz,
+              Test.equal (hash la0) (hash la_nz),
+              Test.equal "Latitude(0)" (show la_nz),
+              Test.equal "0°" (display la_nz),
+              Test.equal lo0 lo_nz,
+              Test.equal (hash lo0) (hash lo_nz),
+              Test.equal "Longitude(0)" (show lo_nz),
+              Test.equal "0°" (display lo_nz),
+              Test.equal (-90.0) (Geo.lat_degrees south),
+              Test.equal 90.0 (Geo.lat_degrees north),
+              Test.equal (-180.0) (Geo.lon_degrees west),
+              Test.equal 180.0 (Geo.lon_degrees east),
+              Test.equal LT (compare south north),
+              Test.equal GT (compare north south),
+              Test.equal LT (compare west east),
+              Test.equal EQ (compare la0 la_nz),
+              Test.equal (Err (Geo.LatitudeOutOfRange (-90.1))) (Geo.latitude (-90.1)),
+              Test.equal (Err (Geo.LatitudeOutOfRange 90.1)) (Geo.latitude 90.1),
+              Test.equal (Err Geo.NonFiniteCoordinate) (Geo.latitude Float.nan),
+              Test.equal (Err Geo.NonFiniteCoordinate) (Geo.latitude Float.infinity),
+              Test.equal (Err Geo.NonFiniteCoordinate) (Geo.latitude (-Float.infinity)),
+              Test.equal (Err (Geo.LongitudeOutOfRange (-180.1))) (Geo.longitude (-180.1)),
+              Test.equal (Err (Geo.LongitudeOutOfRange 180.1)) (Geo.longitude 180.1),
+              Test.equal (Err Geo.NonFiniteCoordinate) (Geo.longitude Float.nan),
+              Test.equal (Err Geo.NonFiniteCoordinate) (Geo.longitude Float.infinity),
+            ]
+          )
+        )
+      )
+    )
+  ),
+  Test.test "normalize_longitude wraps arbitrary angles into (-180, 180]" (fun () ->
+    Test.all [
+      Test.equal (Ok 0.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude 0.0)),
+      Test.equal (Ok 0.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude (-0.0))),
+      Test.equal (Ok 180.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude 180.0)),
+      Test.equal (Ok 180.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude (-180.0))),
+      Test.equal (Ok (-179.0)) (Result.map Geo.lon_degrees (Geo.normalize_longitude 181.0)),
+      Test.equal (Ok 179.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude (-181.0))),
+      Test.equal (Ok 0.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude 360.0)),
+      Test.equal (Ok 0.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude (-360.0))),
+      Test.equal (Ok 180.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude 540.0)),
+      Test.equal (Ok (-90.0)) (Result.map Geo.lon_degrees (Geo.normalize_longitude 270.0)),
+      Test.equal (Ok 90.0) (Result.map Geo.lon_degrees (Geo.normalize_longitude (-270.0))),
+      Test.equal (Err Geo.NonFiniteCoordinate) (Geo.normalize_longitude Float.nan),
+      Test.equal (Err Geo.NonFiniteCoordinate) (Geo.normalize_longitude Float.infinity),
+    ]
+  ),
+  Test.test "Coord constructors, parse_coord, and Eq/Ord/Hash/Show/Display" (fun () ->
+    expect_ok2
+      "london_paris"
+      (Geo.coord 51.5074 (-0.1278))
+      (Geo.coord 48.8566 2.3522)
+      (fun london paris ->
+        expect_ok2
+          "parsed"
+          (Geo.parse_coord "51.5074, -0.1278")
+          (Geo.parse_coord "48.8566,2.3522")
+          (fun p_lon p_par ->
+            let rebuilt = Geo.from_lat_lon (Geo.lat london) (Geo.lon london)
+            Test.all [
+              Test.equal london p_lon,
+              Test.equal london rebuilt,
+              Test.equal paris p_par,
+              Test.equal (hash london) (hash p_lon),
+              Test.equal GT (compare london paris),
+              Test.equal LT (compare paris london),
+              Test.equal "Coord(51.5074, -0.1278)" (show london),
+              Test.equal "51.5074, -0.1278" (display london),
+              Test.equal (Ok london) (Geo.parse_coord (display london)),
+              Test.equal (Ok paris) (Geo.parse_coord "  48.8566 ,  2.3522  "),
+              Test.equal (Err (Geo.InvalidCoordinate "")) (Geo.parse_coord ""),
+              Test.equal (Err (Geo.InvalidCoordinate "51.5")) (Geo.parse_coord "51.5"),
+              Test.equal (Err (Geo.InvalidCoordinate "1, 2, 3")) (Geo.parse_coord "1, 2, 3"),
+              Test.equal (Err (Geo.InvalidCoordinate "abc, 0")) (Geo.parse_coord "abc, 0"),
+              Test.equal (Err (Geo.InvalidCoordinate "NaN, 0")) (Geo.parse_coord "NaN, 0"),
+              Test.equal
+                (Err (Geo.InvalidCoordinate "Infinity, 0"))
+                (Geo.parse_coord "Infinity, 0"),
+              Test.equal (Err (Geo.InvalidCoordinate "0x10, 0")) (Geo.parse_coord "0x10, 0"),
+              Test.equal (Err (Geo.LatitudeOutOfRange 95.0)) (Geo.parse_coord "95.0, 0.0"),
+              Test.equal (Err (Geo.LongitudeOutOfRange (-185.0))) (Geo.parse_coord "0.0, -185.0"),
+            ]
+          )
+      )
+  ),
+  Test.test "Hemisphere and CompassPoint instances" (fun () ->
+    Test.all [
+      Test.equal "N" (display Geo.North),
+      Test.equal "S" (display Geo.South),
+      Test.equal "E" (display Geo.East),
+      Test.equal "W" (display Geo.West),
+      Test.equal LT (compare Geo.North Geo.South),
+      Test.equal (hash Geo.East) (hash Geo.East),
+      Test.equal "N" (display Geo.N),
+      Test.equal "NE" (display Geo.NE),
+      Test.equal "E" (display Geo.E),
+      Test.equal "SE" (display Geo.SE),
+      Test.equal "S" (display Geo.S),
+      Test.equal "SW" (display Geo.SW),
+      Test.equal "W" (display Geo.W),
+      Test.equal "NW" (display Geo.NW),
+      Test.equal LT (compare Geo.N Geo.NW),
+    ]
+  ),
+]
+
+dms_tests : List Test.Test
+let dms_tests = [
+  Test.test "to_dms and from_dms known cities and formatting" (fun () ->
+    expect_ok2 "london" (Geo.latitude 51.5074) (Geo.longitude (-0.1278)) (fun la lo ->
+      let dms_la = Geo.to_dms_lat la
+      let dms_lo = Geo.to_dms_lon lo
+      expect_ok2 "back" (Geo.from_dms_lat dms_la) (Geo.from_dms_lon dms_lo) (fun la2 lo2 ->
+        Test.all [
+          Test.equal 51 dms_la.degrees,
+          Test.equal 30 dms_la.minutes,
+          Test.is_true "london lat seconds" (Math.approx_eq 1e-6 26.64 dms_la.seconds),
+          Test.equal Geo.North dms_la.hemisphere,
+          Test.equal "51° 30' 26.64\" N" (Geo.format_dms dms_la),
+          Test.equal 0 dms_lo.degrees,
+          Test.equal 7 dms_lo.minutes,
+          Test.is_true "london lon seconds" (Math.approx_eq 1e-6 40.08 dms_lo.seconds),
+          Test.equal Geo.West dms_lo.hemisphere,
+          Test.equal "0° 7' 40.08\" W" (Geo.format_dms dms_lo),
+          Test.is_true "lat dms roundtrip" (Math.approx_eq 1e-12 51.5074 (Geo.lat_degrees la2)),
+          Test.is_true "lon dms roundtrip" (Math.approx_eq 1e-12 (-0.1278) (Geo.lon_degrees lo2)),
+          Test.equal
+            "1° 0' 0.00\" N"
+            (Geo.format_dms {
+              degrees = 0
+              minutes = 59
+              seconds = 59.999
+              hemisphere = Geo.North
+            }),
+        ]
+      )
+    )
+  ),
+  Test.test "from_dms_lat and from_dms_lon reject invalid hemispheres and bounds" (fun () ->
+    let wrong_lat_hemi : Geo.Dms = {
+      degrees = 10
+      minutes = 0
+      seconds = 0.0
+      hemisphere = Geo.East
+    }
+    let wrong_lon_hemi : Geo.Dms = {
+      degrees = 10
+      minutes = 0
+      seconds = 0.0
+      hemisphere = Geo.North
+    }
+    let neg_deg : Geo.Dms = { degrees = -1; minutes = 0; seconds = 0.0; hemisphere = Geo.North }
+    let bad_min : Geo.Dms = { degrees = 10; minutes = 60; seconds = 0.0; hemisphere = Geo.North }
+    let bad_sec : Geo.Dms = { degrees = 10; minutes = 0; seconds = 60.0; hemisphere = Geo.North }
+    let nan_sec : Geo.Dms = {
+      degrees = 10
+      minutes = 0
+      seconds = Float.nan
+      hemisphere = Geo.North
+    }
+    let over_lat : Geo.Dms = { degrees = 90; minutes = 0; seconds = 1.0; hemisphere = Geo.North }
+    let over_lon : Geo.Dms = { degrees = 180; minutes = 0; seconds = 1.0; hemisphere = Geo.East }
+    let exact_pole : Geo.Dms = { degrees = 90; minutes = 0; seconds = 0.0; hemisphere = Geo.South }
+    let exact_dateline : Geo.Dms = {
+      degrees = 180
+      minutes = 0
+      seconds = 0.0
+      hemisphere = Geo.West
+    }
+    Test.all [
+      Test.is_true "wrong lat hemi" (Result.is_err (Geo.from_dms_lat wrong_lat_hemi)),
+      Test.is_true "wrong lon hemi" (Result.is_err (Geo.from_dms_lon wrong_lon_hemi)),
+      Test.is_true "neg deg" (Result.is_err (Geo.from_dms_lat neg_deg)),
+      Test.is_true "bad min" (Result.is_err (Geo.from_dms_lat bad_min)),
+      Test.is_true "bad sec" (Result.is_err (Geo.from_dms_lat bad_sec)),
+      Test.equal (Err Geo.NonFiniteCoordinate) (Geo.from_dms_lat nan_sec),
+      Test.is_true "over lat" (Result.is_err (Geo.from_dms_lat over_lat)),
+      Test.is_true "over lon" (Result.is_err (Geo.from_dms_lon over_lon)),
+      Test.equal (Ok (-90.0)) (Result.map Geo.lat_degrees (Geo.from_dms_lat exact_pole)),
+      Test.equal (Ok (-180.0)) (Result.map Geo.lon_degrees (Geo.from_dms_lon exact_dateline)),
+    ]
+  ),
+]
+
+geodesic_tests : List Test.Test
+let geodesic_tests = [
+  Test.test "Haversine distance for known city pairs, same point, and antipodes" (fun () ->
+    expect_ok3
+      "cities"
+      (Geo.coord 51.5074 (-0.1278))
+      (Geo.coord 48.8566 2.3522)
+      (Geo.coord 40.7128 (-74.0060))
+      (fun london paris nyc ->
+        expect_ok2 "antipodes" (Geo.coord 0.0 0.0) (Geo.coord 0.0 180.0) (fun origin anti ->
+          let lon_par_km = Length.to_kilometers (Geo.distance london paris)
+          let nyc_lon_km = Length.to_kilometers (Geo.distance nyc london)
+          let same_m = Length.to_meters (Geo.distance london london)
+          let anti_m = Length.to_meters (Geo.distance origin anti)
+          Test.all [
+            Test.equal 0.0 same_m,
+            Test.is_true "London-Paris ~ 343.556 km" (Math.approx_eq 0.5 343.556 lon_par_km),
+            Test.is_true "NYC-London ~ 5570.22 km" (Math.approx_eq 1.0 5570.22 nyc_lon_km),
+            Test.is_true "antipodes ~ pi * R" (Math.approx_eq 1.0 (Float.pi * 6371008.8) anti_m),
+          ]
+        )
+      )
+  ),
+  Test.test "cardinal bearings and 8-wind compass points" (fun () ->
+    expect_ok3
+      "eq_pts"
+      (Geo.coord 0.0 0.0)
+      (Geo.coord 10.0 0.0)
+      (Geo.coord 0.0 10.0)
+      (fun origin north east ->
+        expect_ok2 "sw_pts" (Geo.coord (-10.0) 0.0) (Geo.coord 0.0 (-10.0)) (fun south west ->
+          let b_n = Geo.bearing origin north
+          let b_e = Geo.bearing origin east
+          let b_s = Geo.bearing origin south
+          let b_w = Geo.bearing origin west
+          Test.all [
+            Test.is_true "due North ~ 0" (Math.approx_eq 1e-9 0.0 b_n),
+            Test.is_true "due East ~ 90" (Math.approx_eq 1e-9 90.0 b_e),
+            Test.is_true "due South ~ 180" (Math.approx_eq 1e-9 180.0 b_s),
+            Test.is_true "due West ~ 270" (Math.approx_eq 1e-9 270.0 b_w),
+            Test.equal Geo.N (Geo.compass_point b_n),
+            Test.equal Geo.E (Geo.compass_point b_e),
+            Test.equal Geo.S (Geo.compass_point b_s),
+            Test.equal Geo.W (Geo.compass_point b_w),
+            Test.equal Geo.N (Geo.compass_point 22.4),
+            Test.equal Geo.NE (Geo.compass_point 22.5),
+            Test.equal Geo.SE (Geo.compass_point 135.0),
+            Test.equal Geo.SW (Geo.compass_point 225.0),
+            Test.equal Geo.NW (Geo.compass_point 315.0),
+            Test.equal Geo.N (Geo.compass_point 337.5),
+            Test.equal Geo.NW (Geo.compass_point (-45.0)),
+            Test.equal Geo.E (Geo.compass_point 450.0),
+            Test.equal Geo.N (Geo.compass_point Float.nan),
+          ]
+        )
+      )
+  ),
+  Test.test
+    "destination matches distance, bearing, antimeridian wrap, and error handling"
+    (fun () ->
+      expect_ok2
+        "lon_par"
+        (Geo.coord 51.5074 (-0.1278))
+        (Geo.coord 48.8566 2.3522)
+        (fun london paris ->
+          expect_ok "dateline" (Geo.coord 0.0 179.0) (fun near_dl ->
+            expect_len "km500" (Length.kilometers 500.0) (fun km500 ->
+              expect_len "neg10" (Length.meters (-10.0)) (fun neg10 ->
+                let leg_dist = Geo.distance london paris
+                let leg_brg = Geo.bearing london paris
+                expect_ok "arrived_paris" (Geo.destination leg_dist leg_brg london) (fun arrived ->
+                  expect_ok "crossed" (Geo.destination km500 90.0 near_dl) (fun crossed ->
+                    Test.all [
+                      Test.is_true
+                        "London -> Paris destination error < 1 m"
+                        (Length.to_meters (Geo.distance arrived paris) < 1.0),
+                      Test.equal (Ok london) (Geo.destination Units.zero 45.0 london),
+                      Test.is_true
+                        "crosses antimeridian into negative lon"
+                        (Geo.lon_degrees (Geo.lon crossed) < -170.0),
+                      Test.is_true
+                        "crossed distance matches 500 km"
+                        (Math.approx_eq
+                          1.0
+                          500.0
+                          (Length.to_kilometers (Geo.distance near_dl crossed))),
+                      Test.equal
+                        (Err (Geo.NegativeRadius (-10.0)))
+                        (Geo.destination neg10 0.0 london),
+                      Test.equal
+                        (Err Geo.NonFiniteCoordinate)
+                        (Geo.destination km500 Float.nan london),
+                    ]
+                  )
+                )
+              )
+            )
+          )
+        )
+    ),
+]
+
+bounding_box_tests : List Test.Test
+let bounding_box_tests = [
+  Test.test "bounding_box regular, zero-radius, polar, antimeridian, and negative radius" (fun () ->
+    expect_ok3
+      "centers"
+      (Geo.coord 51.5074 (-0.1278))
+      (Geo.coord 89.5 10.0)
+      (Geo.coord 0.0 179.0)
+      (fun london near_pole near_dl ->
+        expect_ok3
+          "probes"
+          (Geo.coord 48.8566 2.3522)
+          (Geo.coord 89.9 (-120.0))
+          (Geo.coord 0.0 (-178.0))
+          (fun paris pole_probe west_of_dl ->
+            expect_ok "origin" (Geo.coord 0.0 0.0) (fun origin ->
+              expect_len "r50" (Length.kilometers 50.0) (fun r50 ->
+                expect_len "r200" (Length.kilometers 200.0) (fun r200 ->
+                  expect_len "r500" (Length.kilometers 500.0) (fun r500 ->
+                    expect_len "neg" (Length.meters (-1.0)) (fun neg ->
+                      expect_ok3
+                        "boxes"
+                        (Geo.bounding_box r50 london)
+                        (Geo.bounding_box r200 near_pole)
+                        (Geo.bounding_box r500 near_dl)
+                        (fun lon_box pole_box dl_box ->
+                          expect_ok "zero_box" (Geo.bounding_box Units.zero london) (fun zbox ->
+                            Test.all [
+                              Test.is_true "contains center" (Geo.bbox_contains london lon_box),
+                              Test.is_true "excludes Paris" (not (Geo.bbox_contains paris lon_box)),
+                              Test.is_true
+                                "min_lat < max_lat"
+                                (Geo.bbox_min_lat lon_box < Geo.bbox_max_lat lon_box),
+                              Test.is_true
+                                "min_lon < max_lon"
+                                (Geo.bbox_min_lon lon_box < Geo.bbox_max_lon lon_box),
+                              Test.equal lon_box lon_box,
+                              Test.equal (hash lon_box) (hash lon_box),
+                              Test.equal EQ (compare lon_box lon_box),
+                              Test.is_true
+                                "zero box contains center"
+                                (Geo.bbox_contains london zbox),
+                              Test.is_true
+                                "zero box excludes Paris"
+                                (not (Geo.bbox_contains paris zbox)),
+                              Test.equal 90.0 (Geo.lat_degrees (Geo.bbox_max_lat pole_box)),
+                              Test.equal (-180.0) (Geo.lon_degrees (Geo.bbox_min_lon pole_box)),
+                              Test.equal 180.0 (Geo.lon_degrees (Geo.bbox_max_lon pole_box)),
+                              Test.is_true
+                                "polar contains far meridian"
+                                (Geo.bbox_contains pole_probe pole_box),
+                              Test.is_true
+                                "antimeridian box has min_lon > max_lon"
+                                (Geo.bbox_min_lon dl_box > Geo.bbox_max_lon dl_box),
+                              Test.is_true
+                                "antimeridian contains center"
+                                (Geo.bbox_contains near_dl dl_box),
+                              Test.is_true
+                                "antimeridian contains point across ±180"
+                                (Geo.bbox_contains west_of_dl dl_box),
+                              Test.is_true
+                                "antimeridian excludes origin"
+                                (not (Geo.bbox_contains origin dl_box)),
+                              Test.equal
+                                (Err (Geo.NegativeRadius (-1.0)))
+                                (Geo.bounding_box neg london),
+                            ]
+                          )
+                        )
+                    )
+                  )
+                )
+              )
+            )
+          )
+      )
+  ),
+]
+
+codec_tests : List Test.Test
+let codec_tests = [
+  Test.test
+    "latitude_json, longitude_json, and coord_json encode, decode, and reject bad JSON"
+    (fun () ->
+      expect_ok "london" (Geo.coord 51.5074 (-0.1278)) (fun london ->
+        let la = Geo.lat london
+        let lo = Geo.lon london
+        Test.all [
+          Test.equal (Ok la) (roundtrip_json Geo.latitude_json la),
+          Test.equal (Ok lo) (roundtrip_json Geo.longitude_json lo),
+          Test.equal (Ok london) (roundtrip_json Geo.coord_json london),
+          Test.equal
+            (Ok london)
+            (decode_json_str Geo.coord_json "{\"lat\":51.5074,\"lon\":-0.1278}"),
+          Test.is_true "lat > 90 fails" (is_schema_err (decode_json_str Geo.latitude_json "95.0")),
+          Test.is_true
+            "lon < -180 fails"
+            (is_schema_err (decode_json_str Geo.longitude_json "-181.0")),
+          Test.is_true
+            "coord out-of-range lat fails"
+            (is_schema_err (decode_json_str Geo.coord_json "{\"lat\":91,\"lon\":0}")),
+          Test.is_true
+            "coord out-of-range lon fails"
+            (is_schema_err (decode_json_str Geo.coord_json "{\"lat\":0,\"lon\":181}")),
+          Test.is_true
+            "coord missing field fails"
+            (is_schema_err (decode_json_str Geo.coord_json "{\"lat\":0}")),
+          Test.is_true
+            "coord NaN string fails"
+            (is_schema_err (decode_json_str Geo.coord_json "{\"lat\":\"NaN\",\"lon\":0}")),
+        ]
+      )
+    ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "distance is non-negative and symmetric"
+    (Gen.pair gen_coord_pair gen_coord_pair)
+    (fun ((la1, lo1), (la2, lo2)) ->
+      expect_ok2 "ab" (Geo.coord la1 lo1) (Geo.coord la2 lo2) (fun a b ->
+        let d_ab = Length.to_meters (Geo.distance a b)
+        let d_ba = Length.to_meters (Geo.distance b a)
+        Test.all [
+          Test.is_true "d >= 0" (d_ab >= 0.0),
+          Test.is_true "d(a,b) == d(b,a)" (Math.approx_eq 1e-6 d_ab d_ba),
+        ]
+      )
+    ),
+  Test.property
+    "distance satisfies the triangle inequality"
+    (Gen.pair gen_coord_pair (Gen.pair gen_coord_pair gen_coord_pair))
+    (fun ((la1, lo1), ((la2, lo2), (la3, lo3))) ->
+      expect_ok3 "abc" (Geo.coord la1 lo1) (Geo.coord la2 lo2) (Geo.coord la3 lo3) (fun a b c ->
+        let d_ac = Length.to_meters (Geo.distance a c)
+        let d_ab = Length.to_meters (Geo.distance a b)
+        let d_bc = Length.to_meters (Geo.distance b c)
+        Test.is_true "d(a,c) <= d(a,b) + d(b,c)" (d_ac <= d_ab + d_bc + 1e-4)
+      )
+    ),
+  Test.property
+    "normalize_longitude lies in [-180, 180], is idempotent, and periodic modulo 360"
+    (Gen.number (-1e5) 1e5)
+    (fun deg ->
+      expect_ok "norm" (Geo.normalize_longitude deg) (fun lo ->
+        let v = Geo.lon_degrees lo
+        expect_ok2
+          "idem_shift"
+          (Geo.normalize_longitude v)
+          (Geo.normalize_longitude (deg + 360.0))
+          (fun lo2 lo_shift ->
+            let v_shift = Geo.lon_degrees lo_shift
+            let wraps_equal =
+              Math.approx_eq 1e-7 v v_shift || Math.approx_eq 1e-7 360.0 (Float.abs (v - v_shift))
+            Test.all [
+              Test.is_true "v >= -180" (v >= -180.0),
+              Test.is_true "v <= 180" (v <= 180.0),
+              Test.equal lo lo2,
+              Test.is_true "periodic mod 360" wraps_equal,
+            ]
+          )
+      )
+    ),
+  Test.property
+    "DMS round-trips Latitude and Longitude within 1e-11 degrees"
+    gen_coord_pair
+    (fun (la_deg, lo_deg) ->
+      expect_ok2 "lalo" (Geo.latitude la_deg) (Geo.longitude lo_deg) (fun la lo ->
+        expect_ok2
+          "back"
+          (Geo.from_dms_lat (Geo.to_dms_lat la))
+          (Geo.from_dms_lon (Geo.to_dms_lon lo))
+          (fun la2 lo2 ->
+            Test.all [
+              Test.is_true
+                "lat roundtrip"
+                (Math.approx_eq 1e-11 (Geo.lat_degrees la) (Geo.lat_degrees la2)),
+              Test.is_true
+                "lon roundtrip"
+                (Math.approx_eq 1e-11 (Geo.lon_degrees lo) (Geo.lon_degrees lo2)),
+            ]
+          )
+      )
+    ),
+  Test.property
+    "destination recovers traveled distance and stays inside bounding_box"
+    (Gen.pair gen_non_polar_coord_pair (Gen.pair (Gen.number 0.0 5000.0) (Gen.number 0.0 360.0)))
+    (fun ((la, lo), (dist_km, brg)) ->
+      expect_ok "start" (Geo.coord la lo) (fun start ->
+        expect_len "dist" (Length.kilometers dist_km) (fun dist ->
+          expect_len "radius" (Length.kilometers (dist_km + 1.0)) (fun radius ->
+            expect_ok2
+              "dest_box"
+              (Geo.destination dist brg start)
+              (Geo.bounding_box radius start)
+              (fun dest box ->
+                let measured_km = Length.to_kilometers (Geo.distance start dest)
+                Test.all [
+                  Test.is_true "distance matches" (Math.approx_eq 1e-3 dist_km measured_km),
+                  Test.is_true "bbox contains start" (Geo.bbox_contains start box),
+                  Test.is_true "bbox contains dest" (Geo.bbox_contains dest box),
+                ]
+              )
+          )
+        )
+      )
+    ),
+  Test.property
+    "display/parse_coord and JSON codecs round-trip Coord, Latitude, and Longitude"
+    gen_coord_pair
+    (fun (la_deg, lo_deg) ->
+      expect_ok "c" (Geo.coord la_deg lo_deg) (fun c ->
+        let la = Geo.lat c
+        let lo = Geo.lon c
+        Test.all [
+          Test.equal (Ok c) (Geo.parse_coord (display c)),
+          Test.equal (Ok la) (roundtrip_json Geo.latitude_json la),
+          Test.equal (Ok lo) (roundtrip_json Geo.longitude_json lo),
+          Test.equal (Ok c) (roundtrip_json Geo.coord_json c),
+        ]
+      )
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "constructors and instances" constructor_and_instance_tests,
+  Test.group "dms" dms_tests,
+  Test.group "distance, bearing, compass, and destination" geodesic_tests,
+  Test.group "bounding box" bounding_box_tests,
+  Test.group "json codecs" codec_tests,
+  Test.group "properties" property_tests,
+]

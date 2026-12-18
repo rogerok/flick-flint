@@ -1,0 +1,1007 @@
+/// Validated geographic coordinates (`Latitude`, `Longitude`, `Coord`),
+/// degrees-minutes-seconds (`Dms`) conversion and formatting, great-circle
+/// distance (`Flint.Units.Length`), initial bearing, 8-wind compass points,
+/// spherical destination projection, bounding boxes, and canonical JSON codecs.
+///
+/// All spherical geometry runs in 100% pure Flick via `Flint.Internal.Math`
+/// using the WGS-84 mean Earth radius (`6371008.8 m`), ensuring identical
+/// deterministic results across `vm`, `js`, and `go` targets.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let london = Geo.coord 51.5074 (-0.1278)
+/// let paris = Geo.coord 48.8566 2.3522
+/// let km =
+///   match (london, paris) with
+///   | (Ok a, Ok b) -> Length.to_kilometers (Geo.distance a b)
+///   | _ -> 0.0
+/// ```
+module Flint.Geo exposing (
+  BoundingBox,
+  CompassPoint(..),
+  Coord,
+  Dms,
+  GeoError(..),
+  Hemisphere(..),
+  Latitude,
+  Longitude,
+  bbox_contains,
+  bbox_max_lat,
+  bbox_max_lon,
+  bbox_min_lat,
+  bbox_min_lon,
+  bearing,
+  bounding_box,
+  compass_point,
+  coord,
+  coord_json,
+  destination,
+  distance,
+  format_dms,
+  from_dms_lat,
+  from_dms_lon,
+  from_lat_lon,
+  lat,
+  lat_degrees,
+  latitude,
+  latitude_json,
+  lon,
+  lon_degrees,
+  longitude,
+  longitude_json,
+  normalize_longitude,
+  parse_coord,
+  to_dms_lat,
+  to_dms_lon,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Internal.Math as Math
+import Flint.Units as Units
+import Flint.Units.Length as Length
+
+earth_radius_meters : Float
+let earth_radius_meters = 6371008.8
+
+min_latitude_deg : Float
+let min_latitude_deg = -90.0
+
+max_latitude_deg : Float
+let max_latitude_deg = 90.0
+
+min_longitude_deg : Float
+let min_longitude_deg = -180.0
+
+max_longitude_deg : Float
+let max_longitude_deg = 180.0
+
+half_circle_deg : Float
+let half_circle_deg = 180.0
+
+full_circle_deg : Float
+let full_circle_deg = 360.0
+
+half_pi_rad : Float
+let half_pi_rad = Float.pi / 2.0
+
+minutes_per_degree : Float
+let minutes_per_degree = 60.0
+
+seconds_per_minute : Float
+let seconds_per_minute = 60.0
+
+seconds_per_degree : Float
+let seconds_per_degree = 3600.0
+
+dms_carry_minutes : Int
+let dms_carry_minutes = 60
+
+max_dms_minutes : Int
+let max_dms_minutes = 59
+
+centiseconds_per_second : Int
+let centiseconds_per_second = 100
+
+centiseconds_per_minute : Int
+let centiseconds_per_minute = 6000
+
+centiseconds_scale : Float
+let centiseconds_scale = 100.0
+
+compass_sector_deg : Float
+let compass_sector_deg = 45.0
+
+compass_half_sector_deg : Float
+let compass_half_sector_deg = 22.5
+
+compass_point_count : Int
+let compass_point_count = 8
+
+hash_multiplier : Int
+let hash_multiplier = 31
+
+/// Failure modes returned by `Geo` coordinate constructors, parsers, DMS
+/// conversions, and spherical projections.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let bad_lat = Geo.latitude 95.0 // Err (Geo.LatitudeOutOfRange 95.0)
+/// let bad_lon = Geo.longitude 200.0 // Err (Geo.LongitudeOutOfRange 200.0)
+/// let bad_nan = Geo.latitude Float.nan // Err Geo.NonFiniteCoordinate
+/// ```
+type GeoError =
+  | LatitudeOutOfRange Float
+  | LongitudeOutOfRange Float
+  | NonFiniteCoordinate
+  | InvalidDms String
+  | InvalidCoordinate String
+  | NegativeRadius Float
+  deriving Eq, Show
+
+/// A validated geographic latitude in `[-90.0, 90.0]` degrees, always finite
+/// with `-0.0` normalized to `0.0`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let equator = Geo.latitude 0.0
+/// ```
+opaque type Latitude = Latitude Float
+
+/// A validated geographic longitude in `[-180.0, 180.0]` degrees, always finite
+/// with `-0.0` normalized to `0.0`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let prime = Geo.longitude 0.0
+/// ```
+opaque type Longitude = Longitude Float
+
+/// A validated geographic coordinate pairing a `Latitude` and a `Longitude` on
+/// spherical WGS-84 Earth.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let greenwich = Geo.coord 51.4769 0.0
+/// ```
+opaque type Coord = Coord Latitude Longitude
+
+/// Geographic hemisphere indicator used in degrees-minutes-seconds (`Dms`)
+/// representations (`North` / `South` for latitude, `East` / `West` for
+/// longitude).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let label = display Geo.North // "N"
+/// ```
+type Hemisphere = North | South | East | West
+  deriving Eq, Ord, Hash, Show
+
+/// Eight-wind cardinal and intercardinal compass directions derived from a
+/// clockwise bearing in degrees from true north.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let dir = Geo.compass_point 45.0 // Geo.NE
+/// ```
+type CompassPoint = N | NE | E | SE | S | SW | W | NW
+  deriving Eq, Ord, Hash, Show
+
+/// Degrees-minutes-seconds representation of a geographic angle paired with its
+/// `Hemisphere`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let dms : Geo.Dms = { degrees = 51; minutes = 30; seconds = 26.64; hemisphere = Geo.North }
+/// let text = Geo.format_dms dms
+/// ```
+type alias Dms = { degrees : Int; minutes : Int; seconds : Float; hemisphere : Hemisphere }
+
+type alias BoundingBoxFields = {
+  min_lat : Latitude
+  max_lat : Latitude
+  min_lon : Longitude
+  max_lon : Longitude
+}
+
+/// An axis-aligned geographic bounding box defined by minimum and maximum
+/// latitude (`min_lat <= max_lat`) and longitude bounds.
+///
+/// When a bounding box crosses the antimeridian (`±180°`), `min_lon` is greater
+/// than `max_lon`, and `bbox_contains` handles wrap-around membership
+/// transparently.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let box =
+///   match (Length.kilometers 10.0, Geo.coord 51.5074 (-0.1278)) with
+///   | (Ok r, Ok c) -> Geo.bounding_box r c
+///   | _ -> Err (Geo.NegativeRadius (-1.0))
+/// ```
+opaque type BoundingBox = BoundingBox BoundingBoxFields
+
+type alias CoordPayload = { lat : Float; lon : Float }
+  deriving Schema
+
+normalize_zero : Float -> Float
+let normalize_zero x = if x == 0.0 then 0.0 else x
+
+instance Display Hemisphere =
+  let display h =
+    match h with
+    | North -> "N"
+    | South -> "S"
+    | East -> "E"
+    | West -> "W"
+
+instance Display CompassPoint =
+  let display pt =
+    match pt with
+    | N -> "N"
+    | NE -> "NE"
+    | E -> "E"
+    | SE -> "SE"
+    | S -> "S"
+    | SW -> "SW"
+    | W -> "W"
+    | NW -> "NW"
+
+instance Eq Latitude =
+  let eq (Latitude a) (Latitude b) = a == b
+
+instance Ord Latitude =
+  let compare (Latitude a) (Latitude b) = compare a b
+
+instance Hash Latitude =
+  let hash (Latitude a) = hash a
+
+instance Show Latitude =
+  let show (Latitude a) = "Latitude(" ++ Float.to_string a ++ ")"
+
+instance Display Latitude =
+  let display (Latitude a) = Float.to_string a ++ "°"
+
+instance Eq Longitude =
+  let eq (Longitude a) (Longitude b) = a == b
+
+instance Ord Longitude =
+  let compare (Longitude a) (Longitude b) = compare a b
+
+instance Hash Longitude =
+  let hash (Longitude a) = hash a
+
+instance Show Longitude =
+  let show (Longitude a) = "Longitude(" ++ Float.to_string a ++ ")"
+
+instance Display Longitude =
+  let display (Longitude a) = Float.to_string a ++ "°"
+
+compare_coord : Coord -> Coord -> Ordering
+let compare_coord (Coord lat1 lon1) (Coord lat2 lon2) =
+  match compare lat1 lat2 with
+  | EQ -> compare lon1 lon2
+  | ord -> ord
+
+instance Eq Coord =
+  let eq (Coord lat1 lon1) (Coord lat2 lon2) = lat1 == lat2 && lon1 == lon2
+
+instance Ord Coord =
+  let compare a b = compare_coord a b
+
+instance Hash Coord =
+  let hash (Coord la lo) = hash la * hash_multiplier + hash lo
+
+instance Show Coord =
+  let show (Coord (Latitude la) (Longitude lo)) =
+    "Coord(" ++ Float.to_string la ++ ", " ++ Float.to_string lo ++ ")"
+
+instance Display Coord =
+  let display (Coord (Latitude la) (Longitude lo)) =
+    Float.to_string la ++ ", " ++ Float.to_string lo
+
+compare_bbox : BoundingBox -> BoundingBox -> Ordering
+let compare_bbox (BoundingBox a) (BoundingBox b) =
+  match compare a.min_lat b.min_lat with
+  | EQ ->
+    match compare a.max_lat b.max_lat with
+    | EQ ->
+      match compare a.min_lon b.min_lon with
+      | EQ -> compare a.max_lon b.max_lon
+      | ord -> ord
+    | ord -> ord
+  | ord -> ord
+
+instance Eq BoundingBox =
+  let eq (BoundingBox a) (BoundingBox b) =
+    a.min_lat == b.min_lat
+      && a.max_lat == b.max_lat
+      && a.min_lon == b.min_lon
+      && a.max_lon == b.max_lon
+
+instance Ord BoundingBox =
+  let compare a b = compare_bbox a b
+
+instance Hash BoundingBox =
+  let hash (BoundingBox b) =
+    (((hash b.min_lat * hash_multiplier + hash b.max_lat) * hash_multiplier + hash b.min_lon)
+      * hash_multiplier)
+      + hash b.max_lon
+
+instance Show BoundingBox =
+  let show (BoundingBox b) =
+    "BoundingBox("
+      ++ Float.to_string (lat_degrees b.min_lat)
+      ++ ", "
+      ++ Float.to_string (lon_degrees b.min_lon)
+      ++ ", "
+      ++ Float.to_string (lat_degrees b.max_lat)
+      ++ ", "
+      ++ Float.to_string (lon_degrees b.max_lon)
+      ++ ")"
+
+instance Display BoundingBox =
+  let display (BoundingBox b) =
+    "["
+      ++ display b.min_lat
+      ++ ", "
+      ++ display b.max_lat
+      ++ "] x ["
+      ++ display b.min_lon
+      ++ ", "
+      ++ display b.max_lon
+      ++ "]"
+
+/// Constructs a validated `Latitude` in `[-90.0, 90.0]` degrees, normalizing
+/// `-0.0` to `0.0` and rejecting non-finite or out-of-range angles.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let ok = Geo.latitude 51.5074
+/// let err = Geo.latitude 91.0 // Err (Geo.LatitudeOutOfRange 91.0)
+/// ```
+latitude : Float -> Result GeoError Latitude
+let latitude deg =
+  if not (Float.is_finite deg) then
+    Err NonFiniteCoordinate
+  else if deg < min_latitude_deg || deg > max_latitude_deg then
+    Err (LatitudeOutOfRange deg)
+  else
+    Ok (Latitude (normalize_zero deg))
+
+/// Constructs a validated `Longitude` in `[-180.0, 180.0]` degrees, normalizing
+/// `-0.0` to `0.0` and rejecting non-finite or out-of-range angles.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let ok = Geo.longitude (-0.1278)
+/// let err = Geo.longitude 181.0 // Err (Geo.LongitudeOutOfRange 181.0)
+/// ```
+longitude : Float -> Result GeoError Longitude
+let longitude deg =
+  if not (Float.is_finite deg) then
+    Err NonFiniteCoordinate
+  else if deg < min_longitude_deg || deg > max_longitude_deg then
+    Err (LongitudeOutOfRange deg)
+  else
+    Ok (Longitude (normalize_zero deg))
+
+/// Wraps any finite angle in degrees into the canonical `Longitude` range
+/// `(-180.0, 180.0]`, normalizing `-0.0` to `0.0` and `-180.0` to `180.0`.
+///
+/// Rejects `NaN` and infinite values with `NonFiniteCoordinate`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let wrapped = Geo.normalize_longitude 190.0 |> Result.map Geo.lon_degrees // Ok (-170.0)
+/// ```
+normalize_longitude : Float -> Result GeoError Longitude
+let normalize_longitude deg =
+  if not (Float.is_finite deg) then
+    Err NonFiniteCoordinate
+  else
+    let m = Math.mod_pos full_circle_deg deg
+    let wrapped = if m > half_circle_deg then m - full_circle_deg else m
+    Ok (Longitude (normalize_zero wrapped))
+
+/// Extracts the numeric latitude value in decimal degrees (`[-90.0, 90.0]`).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let deg = Result.map Geo.lat_degrees (Geo.latitude 48.8566) // Ok 48.8566
+/// ```
+lat_degrees : Latitude -> Float
+let lat_degrees (Latitude deg) = deg
+
+/// Extracts the numeric longitude value in decimal degrees (`[-180.0, 180.0]`).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let deg = Result.map Geo.lon_degrees (Geo.longitude 2.3522) // Ok 2.3522
+/// ```
+lon_degrees : Longitude -> Float
+let lon_degrees (Longitude deg) = deg
+
+/// Constructs a validated `Coord` from decimal latitude and longitude degrees.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let london = Geo.coord 51.5074 (-0.1278)
+/// ```
+coord : Float -> Float -> Result GeoError Coord
+let coord lat_deg lon_deg =
+  match (latitude lat_deg, longitude lon_deg) with
+  | (Ok la, Ok lo) -> Ok (Coord la lo)
+  | (Err err, _) -> Err err
+  | (_, Err err) -> Err err
+
+/// Builds a `Coord` from an already-validated `Latitude` and `Longitude`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let origin =
+///   match (Geo.latitude 0.0, Geo.longitude 0.0) with
+///   | (Ok la, Ok lo) -> Some (Geo.from_lat_lon la lo)
+///   | _ -> None
+/// ```
+from_lat_lon : Latitude -> Longitude -> Coord
+let from_lat_lon la lo = Coord la lo
+
+/// Returns the `Latitude` component of a `Coord`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let deg = Geo.coord 51.5074 (-0.1278) |> Result.map (fun c -> Geo.lat_degrees (Geo.lat c))
+/// ```
+lat : Coord -> Latitude
+let lat (Coord la _) = la
+
+/// Returns the `Longitude` component of a `Coord`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let deg = Geo.coord 51.5074 (-0.1278) |> Result.map (fun c -> Geo.lon_degrees (Geo.lon c))
+/// ```
+lon : Coord -> Longitude
+let lon (Coord _ lo) = lo
+
+is_float_token_char : String -> Bool
+let is_float_token_char ch =
+  Ascii.is_digit ch || ch == "." || ch == "+" || ch == "-" || ch == "e" || ch == "E"
+
+parse_coord_component : String -> String -> Result GeoError Float
+let parse_coord_component raw part =
+  let trimmed = String.trim part
+  if trimmed == "" || not (List.all is_float_token_char (String.chars trimmed)) then
+    Err (InvalidCoordinate raw)
+  else
+    match Float.parse trimmed with
+    | Some value -> Ok value
+    | None -> Err (InvalidCoordinate raw)
+
+/// Parses a comma-separated decimal coordinate string in `"lat, lon"` or
+/// `"lat,lon"` format (allowing surrounding whitespace).
+///
+/// Malformed syntax fails with `InvalidCoordinate`; valid numeric components
+/// outside geographic bounds fail with `LatitudeOutOfRange`,
+/// `LongitudeOutOfRange`, or `NonFiniteCoordinate`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let paris = Geo.parse_coord "48.8566, 2.3522"
+/// ```
+parse_coord : String -> Result GeoError Coord
+let parse_coord raw =
+  match String.split "," raw with
+  | [lat_str, lon_str] ->
+    match (parse_coord_component raw lat_str, parse_coord_component raw lon_str) with
+    | (Ok la, Ok lo) -> coord la lo
+    | (Err err, _) -> Err err
+    | (_, Err err) -> Err err
+  | _ -> Err (InvalidCoordinate raw)
+
+split_abs_dms : Float -> Hemisphere -> Dms
+let split_abs_dms abs_deg hemisphere =
+  let deg0 = Int.truncate (Float.floor abs_deg)
+  let rem_min = (abs_deg - Int.to_float deg0) * minutes_per_degree
+  let min0 = Int.truncate (Float.floor rem_min)
+  let sec0 = normalize_zero ((rem_min - Int.to_float min0) * seconds_per_minute)
+  let sec_nonneg = if sec0 < 0.0 then 0.0 else sec0
+  if sec_nonneg >= seconds_per_minute then
+    let min1 = min0 + 1
+    if min1 >= dms_carry_minutes then
+      ({ degrees = deg0 + 1; minutes = 0; seconds = 0.0; hemisphere = hemisphere })
+    else
+      ({ degrees = deg0; minutes = min1; seconds = 0.0; hemisphere = hemisphere })
+  else
+    ({ degrees = deg0; minutes = min0; seconds = sec_nonneg; hemisphere = hemisphere })
+
+/// Converts a `Latitude` into degrees, minutes, seconds, and `North` / `South`
+/// hemisphere (`0.0°` maps to `North`).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let dms = Result.map Geo.to_dms_lat (Geo.latitude (-33.8688))
+/// ```
+to_dms_lat : Latitude -> Dms
+let to_dms_lat (Latitude deg) =
+  let hemi = if deg < 0.0 then South else North
+  split_abs_dms (Float.abs deg) hemi
+
+/// Converts a `Longitude` into degrees, minutes, seconds, and `East` / `West`
+/// hemisphere (`0.0°` maps to `East`).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let dms = Result.map Geo.to_dms_lon (Geo.longitude (-0.1278))
+/// ```
+to_dms_lon : Longitude -> Dms
+let to_dms_lon (Longitude deg) =
+  let hemi = if deg < 0.0 then West else East
+  split_abs_dms (Float.abs deg) hemi
+
+dms_magnitude : Dms -> Result GeoError Float
+let dms_magnitude dms =
+  if not (Float.is_finite dms.seconds) then
+    Err NonFiniteCoordinate
+  else if dms.degrees < 0 then
+    Err (InvalidDms "degrees must be non-negative")
+  else if dms.minutes < 0 || dms.minutes > max_dms_minutes then
+    Err (InvalidDms "minutes must be between 0 and 59")
+  else if dms.seconds < 0.0 || dms.seconds >= seconds_per_minute then
+    Err (InvalidDms "seconds must be in [0.0, 60.0)")
+  else
+    Ok
+      (Int.to_float dms.degrees
+        + Int.to_float dms.minutes / minutes_per_degree
+        + dms.seconds / seconds_per_degree)
+
+/// Converts a `Dms` record with `North` or `South` hemisphere into a validated
+/// `Latitude`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let lat = Geo.from_dms_lat { degrees = 51; minutes = 30; seconds = 26.64; hemisphere = Geo.North }
+/// ```
+from_dms_lat : Dms -> Result GeoError Latitude
+let from_dms_lat dms =
+  match dms.hemisphere with
+  | North -> dms_magnitude dms |> Result.bind latitude
+  | South -> dms_magnitude dms |> Result.bind (fun mag -> latitude (-mag))
+  | East -> Err (InvalidDms "latitude hemisphere must be North or South")
+  | West -> Err (InvalidDms "latitude hemisphere must be North or South")
+
+/// Converts a `Dms` record with `East` or `West` hemisphere into a validated
+/// `Longitude`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let lon = Geo.from_dms_lon { degrees = 0; minutes = 7; seconds = 40.08; hemisphere = Geo.West }
+/// ```
+from_dms_lon : Dms -> Result GeoError Longitude
+let from_dms_lon dms =
+  match dms.hemisphere with
+  | East -> dms_magnitude dms |> Result.bind longitude
+  | West -> dms_magnitude dms |> Result.bind (fun mag -> longitude (-mag))
+  | North -> Err (InvalidDms "longitude hemisphere must be East or West")
+  | South -> Err (InvalidDms "longitude hemisphere must be East or West")
+
+format_centiseconds : Int -> String
+let format_centiseconds cs =
+  let whole = cs / centiseconds_per_second
+  let frac = cs % centiseconds_per_second
+  Int.to_string whole ++ "." ++ Ascii.pad_zero_left 2 (Int.to_string frac)
+
+/// Formats a `Dms` value as `"D° M' S.SS\" H"` with seconds rounded to two
+/// decimal places (carrying `60.00"` cleanly into minutes and degrees).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let text =
+///   Geo.format_dms { degrees = 51; minutes = 30; seconds = 26.64; hemisphere = Geo.North }
+/// ```
+format_dms : Dms -> String
+let format_dms dms =
+  if not (Float.is_finite dms.seconds) || dms.seconds < 0.0 then
+    Int.to_string dms.degrees
+      ++ "° "
+      ++ Int.to_string dms.minutes
+      ++ "' "
+      ++ Float.to_string dms.seconds
+      ++ "\" "
+      ++ display dms.hemisphere
+  else
+    let raw_cs = Int.truncate (Float.round (dms.seconds * centiseconds_scale))
+    let (d, m, cs) =
+      if raw_cs >= centiseconds_per_minute then
+        let m1 = dms.minutes + 1
+        if m1 >= dms_carry_minutes then (dms.degrees + 1, 0, 0) else (dms.degrees, m1, 0)
+      else
+        (dms.degrees, dms.minutes, raw_cs)
+    Int.to_string d
+      ++ "° "
+      ++ Int.to_string m
+      ++ "' "
+      ++ format_centiseconds cs
+      ++ "\" "
+      ++ display dms.hemisphere
+
+/// Computes the great-circle Haversine distance between two coordinates on the
+/// WGS-84 mean Earth sphere (`6371008.8 m`), returned as a typed
+/// `Units.Quantity Length.Length`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let km =
+///   match (Geo.coord 51.5074 (-0.1278), Geo.coord 48.8566 2.3522) with
+///   | (Ok a, Ok b) -> Length.to_kilometers (Geo.distance a b)
+///   | _ -> 0.0
+/// ```
+distance : Coord -> Coord -> Units.Quantity Length.Length
+let distance a b =
+  let lat1 = Math.deg_to_rad (lat_degrees (lat a))
+  let lat2 = Math.deg_to_rad (lat_degrees (lat b))
+  let dlat = lat2 - lat1
+  let dlon = Math.deg_to_rad (lon_degrees (lon b) - lon_degrees (lon a))
+  let sin_dlat = Math.sin (dlat / 2.0)
+  let sin_dlon = Math.sin (dlon / 2.0)
+  let h = sin_dlat * sin_dlat + Math.cos lat1 * Math.cos lat2 * sin_dlon * sin_dlon
+  let h_clamped = Math.clamp_float 0.0 1.0 h
+  let central = 2.0 * Math.atan2 (Float.sqrt h_clamped) (Float.sqrt (1.0 - h_clamped))
+  match Length.meters (earth_radius_meters * central) with
+  | Ok q -> q
+  | Err _ -> Units.zero
+
+/// Computes the initial clockwise compass bearing in degrees `[0.0, 360.0)`
+/// from true north along the great-circle path from `origin` to `target`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let az =
+///   match (Geo.coord 0.0 0.0, Geo.coord 0.0 10.0) with
+///   | (Ok a, Ok b) -> Geo.bearing a b // 90.0 (due East)
+///   | _ -> 0.0
+/// ```
+bearing : Coord -> Coord -> Float
+let bearing origin target =
+  let lat1 = Math.deg_to_rad (lat_degrees (lat origin))
+  let lat2 = Math.deg_to_rad (lat_degrees (lat target))
+  let dlon = Math.deg_to_rad (lon_degrees (lon target) - lon_degrees (lon origin))
+  let y = Math.sin dlon * Math.cos lat2
+  let x = Math.cos lat1 * Math.sin lat2 - Math.sin lat1 * Math.cos lat2 * Math.cos dlon
+  let raw_deg = Math.rad_to_deg (Math.atan2 y x)
+  normalize_zero (Math.mod_pos full_circle_deg raw_deg)
+
+compass_from_index : Int -> CompassPoint
+let compass_from_index idx =
+  match idx with
+  | 0 -> N
+  | 1 -> NE
+  | 2 -> E
+  | 3 -> SE
+  | 4 -> S
+  | 5 -> SW
+  | 6 -> W
+  | _ -> NW
+
+/// Maps a clockwise bearing in degrees to the nearest 8-wind `CompassPoint`
+/// (`N`, `NE`, `E`, `SE`, `S`, `SW`, `W`, `NW`), wrapping arbitrary finite
+/// angles modulo `360.0` (and returning `N` for non-finite inputs).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+///
+/// let pt = Geo.compass_point 270.0 // Geo.W
+/// ```
+compass_point : Float -> CompassPoint
+let compass_point deg =
+  if not (Float.is_finite deg) then
+    N
+  else
+    let norm = Math.mod_pos full_circle_deg deg
+    let sector = Int.truncate (Float.floor ((norm + compass_half_sector_deg) / compass_sector_deg))
+    compass_from_index (sector % compass_point_count)
+
+/// Projects a destination `Coord` reached by traveling `dist` along the great
+/// circle starting from `start` at initial clockwise `bearing_deg` degrees from
+/// true north.
+///
+/// Fails with `NegativeRadius` when `dist` is negative or `NonFiniteCoordinate`
+/// when `bearing_deg` is non-finite.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let arrived =
+///   match (Length.kilometers 100.0, Geo.coord 0.0 0.0) with
+///   | (Ok dist, Ok start) -> Geo.destination dist 90.0 start
+///   | _ -> Err Geo.NonFiniteCoordinate
+/// ```
+destination : Units.Quantity Length.Length -> Float -> Coord -> Result GeoError Coord
+let destination dist bearing_deg start =
+  let dist_m = Length.to_meters dist
+  if not (Float.is_finite bearing_deg) then
+    Err NonFiniteCoordinate
+  else if dist_m < 0.0 then
+    Err (NegativeRadius dist_m)
+  else if dist_m == 0.0 then
+    Ok start
+  else
+    let lat1 = Math.deg_to_rad (lat_degrees (lat start))
+    let lon1 = Math.deg_to_rad (lon_degrees (lon start))
+    let theta = Math.deg_to_rad bearing_deg
+    let delta = dist_m / earth_radius_meters
+    let sin_lat1 = Math.sin lat1
+    let cos_lat1 = Math.cos lat1
+    let sin_delta = Math.sin delta
+    let cos_delta = Math.cos delta
+    let sin_lat2 =
+      Math.clamp_float (-1.0) 1.0 (sin_lat1 * cos_delta + cos_lat1 * sin_delta * Math.cos theta)
+    let lat2 = Math.asin sin_lat2
+    let y = Math.sin theta * sin_delta * cos_lat1
+    let x = cos_delta - sin_lat1 * sin_lat2
+    let lon2 = lon1 + Math.atan2 y x
+    let lat_deg = Math.clamp_float min_latitude_deg max_latitude_deg (Math.rad_to_deg lat2)
+    match (latitude lat_deg, normalize_longitude (Math.rad_to_deg lon2)) with
+    | (Ok la, Ok lo) -> Ok (Coord la lo)
+    | (Err err, _) -> Err err
+    | (_, Err err) -> Err err
+
+wrap_bbox_lon : Float -> Longitude
+let wrap_bbox_lon deg =
+  if deg >= min_longitude_deg && deg <= max_longitude_deg then
+    Longitude (normalize_zero deg)
+  else
+    let m = Math.mod_pos full_circle_deg deg
+    let wrapped = if m > half_circle_deg then m - full_circle_deg else m
+    Longitude (normalize_zero wrapped)
+
+clamp_latitude : Float -> Latitude
+let clamp_latitude deg =
+  Latitude (normalize_zero (Math.clamp_float min_latitude_deg max_latitude_deg deg))
+
+full_longitude_box : Latitude -> Latitude -> BoundingBox
+let full_longitude_box min_la max_la =
+  BoundingBox {
+    min_lat = min_la
+    max_lat = max_la
+    min_lon = Longitude min_longitude_deg
+    max_lon = Longitude max_longitude_deg
+  }
+
+compute_bounding_box : Float -> Coord -> BoundingBox
+let compute_bounding_box ang_rad center =
+  let center_lat_rad = Math.deg_to_rad (lat_degrees (lat center))
+  let center_lon_rad = Math.deg_to_rad (lon_degrees (lon center))
+  let raw_min_lat = center_lat_rad - ang_rad
+  let raw_max_lat = center_lat_rad + ang_rad
+  let min_lat_val = clamp_latitude (Math.rad_to_deg raw_min_lat)
+  let max_lat_val = clamp_latitude (Math.rad_to_deg raw_max_lat)
+  let reaches_pole = raw_min_lat <= -half_pi_rad || raw_max_lat >= half_pi_rad
+  if reaches_pole then
+    full_longitude_box min_lat_val max_lat_val
+  else
+    let sin_ratio = Math.sin ang_rad / Math.cos center_lat_rad
+    if sin_ratio >= 1.0 then
+      full_longitude_box min_lat_val max_lat_val
+    else
+      let delta_lon = Math.asin (Math.clamp_float 0.0 1.0 sin_ratio)
+      BoundingBox {
+        min_lat = min_lat_val
+        max_lat = max_lat_val
+        min_lon = wrap_bbox_lon (Math.rad_to_deg (center_lon_rad - delta_lon))
+        max_lon = wrap_bbox_lon (Math.rad_to_deg (center_lon_rad + delta_lon))
+      }
+
+/// Computes the axis-aligned spherical `BoundingBox` enclosing every coordinate
+/// within `radius` of `center` on the WGS-84 mean Earth sphere.
+///
+/// Rejects negative `radius` values with `NegativeRadius`. Latitude bounds are
+/// clamped to `[-90.0, 90.0]`:
+/// - **Polar coverage**: whenever the radius reaches either pole (or covers a
+///   hemisphere), longitude spans the full globe `[-180.0, 180.0]`.
+/// - **Antimeridian crossing**: when a non-polar box crosses `±180°`, `min_lon`
+///   and `max_lon` wrap into `[-180.0, 180.0]` with `min_lon > max_lon`;
+///   `bbox_contains` handles both normal and antimeridian-crossing boxes.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let box =
+///   match (Length.kilometers 50.0, Geo.coord 48.8566 2.3522) with
+///   | (Ok r, Ok paris) -> Geo.bounding_box r paris
+///   | _ -> Err (Geo.NegativeRadius (-1.0))
+/// ```
+bounding_box : Units.Quantity Length.Length -> Coord -> Result GeoError BoundingBox
+let bounding_box radius center =
+  let radius_m = Length.to_meters radius
+  if radius_m < 0.0 then
+    Err (NegativeRadius radius_m)
+  else if radius_m == 0.0 then
+    Ok
+      (BoundingBox {
+        min_lat = lat center
+        max_lat = lat center
+        min_lon = lon center
+        max_lon = lon center
+      })
+  else
+    Ok (compute_bounding_box (radius_m / earth_radius_meters) center)
+
+/// Returns `true` when `target` lies inside (or on the boundary of) `box`,
+/// handling both standard boxes (`min_lon <= max_lon`) and antimeridian-crossing
+/// boxes (`min_lon > max_lon`).
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let inside =
+///   match (Length.kilometers 10.0, Geo.coord 51.5074 (-0.1278)) with
+///   | (Ok r, Ok london) ->
+///     match Geo.bounding_box r london with
+///     | Ok box -> Geo.bbox_contains london box // true
+///     | Err _ -> false
+///   | _ -> false
+/// ```
+bbox_contains : Coord -> BoundingBox -> Bool
+let bbox_contains target (BoundingBox box) =
+  let t_lat = lat_degrees (lat target)
+  let t_lon = lon_degrees (lon target)
+  let min_la = lat_degrees box.min_lat
+  let max_la = lat_degrees box.max_lat
+  let min_lo = lon_degrees box.min_lon
+  let max_lo = lon_degrees box.max_lon
+  let lat_ok = t_lat >= min_la && t_lat <= max_la
+  let lon_ok =
+    if min_lo <= max_lo then
+      t_lon >= min_lo && t_lon <= max_lo
+    else
+      t_lon >= min_lo || t_lon <= max_lo
+  lat_ok && lon_ok
+
+/// Returns the southern (minimum) `Latitude` bound of a `BoundingBox`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let south =
+///   match (Length.kilometers 10.0, Geo.coord 0.0 0.0) with
+///   | (Ok r, Ok c) -> Result.map Geo.bbox_min_lat (Geo.bounding_box r c)
+///   | _ -> Err (Geo.NegativeRadius (-1.0))
+/// ```
+bbox_min_lat : BoundingBox -> Latitude
+let bbox_min_lat (BoundingBox box) = box.min_lat
+
+/// Returns the northern (maximum) `Latitude` bound of a `BoundingBox`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let north =
+///   match (Length.kilometers 10.0, Geo.coord 0.0 0.0) with
+///   | (Ok r, Ok c) -> Result.map Geo.bbox_max_lat (Geo.bounding_box r c)
+///   | _ -> Err (Geo.NegativeRadius (-1.0))
+/// ```
+bbox_max_lat : BoundingBox -> Latitude
+let bbox_max_lat (BoundingBox box) = box.max_lat
+
+/// Returns the western (minimum) `Longitude` bound of a `BoundingBox`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let west =
+///   match (Length.kilometers 10.0, Geo.coord 0.0 0.0) with
+///   | (Ok r, Ok c) -> Result.map Geo.bbox_min_lon (Geo.bounding_box r c)
+///   | _ -> Err (Geo.NegativeRadius (-1.0))
+/// ```
+bbox_min_lon : BoundingBox -> Longitude
+let bbox_min_lon (BoundingBox box) = box.min_lon
+
+/// Returns the eastern (maximum) `Longitude` bound of a `BoundingBox`.
+///
+/// ```flick
+/// import Flint.Geo as Geo
+/// import Flint.Units.Length as Length
+///
+/// let east =
+///   match (Length.kilometers 10.0, Geo.coord 0.0 0.0) with
+///   | (Ok r, Ok c) -> Result.map Geo.bbox_max_lon (Geo.bounding_box r c)
+///   | _ -> Err (Geo.NegativeRadius (-1.0))
+/// ```
+bbox_max_lon : BoundingBox -> Longitude
+let bbox_max_lon (BoundingBox box) = box.max_lon
+
+/// Canonical JSON codec encoding and decoding a `Latitude` as a finite JSON
+/// number in `[-90.0, 90.0]`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Geo as Geo
+///
+/// let encoded = Geo.latitude 51.5074 |> Result.map (Codec.encode_result Geo.latitude_json)
+/// ```
+latitude_json : PureCodec Json Latitude
+let latitude_json =
+  Codec.transform_result
+    (fun deg ->
+      match latitude deg with
+      | Ok la -> Ok la
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    lat_degrees
+    Float.json_finite
+
+/// Canonical JSON codec encoding and decoding a `Longitude` as a finite JSON
+/// number in `[-180.0, 180.0]`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Geo as Geo
+///
+/// let encoded = Geo.longitude (-0.1278) |> Result.map (Codec.encode_result Geo.longitude_json)
+/// ```
+longitude_json : PureCodec Json Longitude
+let longitude_json =
+  Codec.transform_result
+    (fun deg ->
+      match longitude deg with
+      | Ok lo -> Ok lo
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    lon_degrees
+    Float.json_finite
+
+/// Canonical JSON codec encoding and decoding a `Coord` as a JSON object
+/// `{"lat": <number>, "lon": <number>}` validated through `coord`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Geo as Geo
+///
+/// let encoded = Geo.coord 51.5074 (-0.1278) |> Result.map (Codec.encode_result Geo.coord_json)
+/// ```
+coord_json : PureCodec Json Coord
+let coord_json =
+  Codec.transform_result
+    (fun payload ->
+      match coord payload.lat payload.lon with
+      | Ok c -> Ok c
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    (fun c -> { lat = lat_degrees (lat c); lon = lon_degrees (lon c) })
+    (Codec.json CoordPayload.schema)

@@ -1,0 +1,631 @@
+/// Security boundary guards for HTML/XSS escaping, plain-text extraction,
+/// OWASP CSV formula neutralization, open-redirect prevention, safe single
+/// filenames, HTTP header sanitization, and typed `Content-Security-Policy`
+/// (`Csp`) / `Strict-Transport-Security` (`Hsts`) builders.
+///
+/// Deliberately omits Markdown rendering (`std.Markdown`), secret redaction
+/// (`std.Redacted`), cryptography (`std.Crypto`), and JWT handling (`std.Jwt`)
+/// so `Flint.Safe` complements Flick `std` without duplication.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let safe_html = Safe.escape_html "<script>alert('xss')</script>"
+/// let safe_next = Safe.parse_redirect_path "/dashboard?tab=overview"
+/// let safe_file = Safe.parse_filename "report-2026.pdf"
+/// ```
+module Flint.Safe exposing (
+  Csp,
+  Hsts,
+  SafeError(..),
+  SafeFilename,
+  SafeRedirectPath,
+  csp_directive,
+  csp_empty,
+  csp_to_header,
+  escape_csv_formula,
+  escape_html,
+  escape_html_attr,
+  filename_json,
+  filename_value,
+  hsts,
+  hsts_to_header,
+  html_to_text,
+  parse_filename,
+  parse_redirect_path,
+  redirect_path_json,
+  redirect_path_value,
+  sanitize_header_value,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+
+max_filename_bytes : Int
+let max_filename_bytes = 255
+
+ascii_tab : Int
+let ascii_tab = 9
+
+ascii_control_max : Int
+let ascii_control_max = 31
+
+ascii_del : Int
+let ascii_del = 127
+
+utf8_one_byte_max : Int
+let utf8_one_byte_max = 0x7F
+
+utf8_two_byte_max : Int
+let utf8_two_byte_max = 0x7FF
+
+utf8_three_byte_max : Int
+let utf8_three_byte_max = 0xFFFF
+
+entity_amp_suffix_len : Int
+let entity_amp_suffix_len = 4
+
+entity_lt_suffix_len : Int
+let entity_lt_suffix_len = 3
+
+entity_gt_suffix_len : Int
+let entity_gt_suffix_len = 3
+
+entity_quot_suffix_len : Int
+let entity_quot_suffix_len = 5
+
+entity_apos_suffix_len : Int
+let entity_apos_suffix_len = 4
+
+entity_nbsp_suffix_len : Int
+let entity_nbsp_suffix_len = 5
+
+windows_reserved_names : List String
+let windows_reserved_names = [
+  "CON",
+  "PRN",
+  "AUX",
+  "NUL",
+  "COM1",
+  "COM2",
+  "COM3",
+  "COM4",
+  "COM5",
+  "COM6",
+  "COM7",
+  "COM8",
+  "COM9",
+  "LPT1",
+  "LPT2",
+  "LPT3",
+  "LPT4",
+  "LPT5",
+  "LPT6",
+  "LPT7",
+  "LPT8",
+  "LPT9",
+]
+
+/// Failure modes returned by `Safe` boundary guards and security-header
+/// builders.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let open_redir = Safe.parse_redirect_path "//evil.example"
+/// let bad_name = Safe.parse_filename "CON.txt"
+/// let bad_hsts = Safe.hsts (-1) true false
+/// ```
+type SafeError =
+  | UnsafeRedirect String
+  | UnsafeFilename String
+  | HeaderInjection String
+  | EmptyDirective
+  | NegativeMaxAge Int
+  deriving Eq, Show
+
+/// A validated relative application redirect path starting with a single `"/"`,
+/// guaranteed free of protocol-relative prefixes (`"//"`), backslashes
+/// (`"\\"`), external schemes, and ASCII control characters (`CR`, `LF`, `NUL`,
+/// `DEL`).
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let target = Safe.parse_redirect_path "/settings/profile"
+/// ```
+opaque type SafeRedirectPath = SafeRedirectPath String
+
+/// A validated single filename (never a directory path), non-empty, at most
+/// 255 UTF-8 bytes, free of path separators (`"/"`, `"\\"`), control
+/// characters, trailing dots/spaces, `"."`/`".."`, and Windows reserved device
+/// names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`).
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let file = Safe.parse_filename "invoice-001.pdf"
+/// ```
+opaque type SafeFilename = SafeFilename String
+
+/// A typed `Content-Security-Policy` header builder guaranteeing that every
+/// directive name and source expression is non-empty and free of `CR`, `LF`,
+/// `NUL`, `";"`, `","`, whitespace, and control-character injection.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let policy = Safe.csp_directive "default-src" ["'self'"] Safe.csp_empty
+/// ```
+opaque type Csp = Csp (List (String, List String))
+
+type alias HstsFields = { max_age : Int; include_subdomains : Bool; preload : Bool }
+
+/// A typed `Strict-Transport-Security` header configuration with a
+/// non-negative `max-age` in seconds and optional `includeSubDomains` and
+/// `preload` flags.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let header = Result.map Safe.hsts_to_header (Safe.hsts 31536000 true true)
+/// ```
+opaque type Hsts = Hsts HstsFields
+
+type TagParseState = TextMode | TagMode (Option String)
+
+instance Eq SafeRedirectPath =
+  let eq (SafeRedirectPath a) (SafeRedirectPath b) = a == b
+
+instance Ord SafeRedirectPath =
+  let compare (SafeRedirectPath a) (SafeRedirectPath b) = compare a b
+
+instance Hash SafeRedirectPath =
+  let hash (SafeRedirectPath a) = hash a
+
+instance Show SafeRedirectPath =
+  let show (SafeRedirectPath a) = "SafeRedirectPath(" ++ show a ++ ")"
+
+instance Display SafeRedirectPath =
+  let display (SafeRedirectPath a) = a
+
+instance Eq SafeFilename =
+  let eq (SafeFilename a) (SafeFilename b) = a == b
+
+instance Ord SafeFilename =
+  let compare (SafeFilename a) (SafeFilename b) = compare a b
+
+instance Hash SafeFilename =
+  let hash (SafeFilename a) = hash a
+
+instance Show SafeFilename =
+  let show (SafeFilename a) = "SafeFilename(" ++ show a ++ ")"
+
+instance Display SafeFilename =
+  let display (SafeFilename a) = a
+
+instance Eq Csp =
+  let eq (Csp a) (Csp b) = a == b
+
+instance Show Csp =
+  let show policy = "Csp(" ++ show (csp_to_header policy) ++ ")"
+
+instance Display Csp =
+  let display policy = csp_to_header policy
+
+instance Eq Hsts =
+  let eq (Hsts a) (Hsts b) =
+    a.max_age == b.max_age && a.include_subdomains == b.include_subdomains && a.preload == b.preload
+
+instance Show Hsts =
+  let show cfg = "Hsts(" ++ show (hsts_to_header cfg) ++ ")"
+
+instance Display Hsts =
+  let display cfg = hsts_to_header cfg
+
+escape_html_char : String -> String
+let escape_html_char ch =
+  match ch with
+  | "&" -> "&amp;"
+  | "<" -> "&lt;"
+  | ">" -> "&gt;"
+  | "\"" -> "&quot;"
+  | "'" -> "&#39;"
+  | _ -> ch
+
+escape_html_attr_char : String -> String
+let escape_html_attr_char ch =
+  match ch with
+  | "`" -> "&#96;"
+  | "=" -> "&#61;"
+  | _ -> escape_html_char ch
+
+/// Escapes HTML text content by replacing `&`, `<`, `>`, `"`, and `'` with
+/// their character references in a single pass.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let escaped = Safe.escape_html "<a href=\"x\">a & b</a>"
+/// ```
+escape_html : String -> String
+let escape_html text = text |> String.chars |> List.map escape_html_char |> String.join ""
+
+/// Escapes text for HTML attribute contexts by escaping `&`, `<`, `>`, `"`,
+/// `'`, `` ` `` (`&#96;`), and `=` (`&#61;`) in a single pass.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let escaped = Safe.escape_html_attr "x=`1`=2"
+/// ```
+escape_html_attr : String -> String
+let escape_html_attr text = text |> String.chars |> List.map escape_html_attr_char |> String.join ""
+
+strip_tag_step : TagParseState -> String -> (TagParseState, String)
+let strip_tag_step state ch =
+  match state with
+  | TextMode -> if ch == "<" then (TagMode None, "") else (TextMode, ch)
+  | TagMode None ->
+    if ch == ">" then
+      (TextMode, "")
+    else if ch == "\"" || ch == "'" then
+      (TagMode (Some ch), "")
+    else
+      (TagMode None, "")
+  | TagMode (Some quote) -> if ch == quote then (TagMode None, "") else (TagMode (Some quote), "")
+
+strip_html_tags : String -> String
+let strip_html_tags text =
+  let (_, pieces) = List.map_accum TextMode strip_tag_step (String.chars text)
+  String.join "" pieces
+
+decode_entity_segment : String -> String
+let decode_entity_segment segment =
+  let len = String.length segment
+  if String.starts_with "amp;" segment then
+    "&" ++ String.slice entity_amp_suffix_len len segment
+  else if String.starts_with "lt;" segment then
+    "<" ++ String.slice entity_lt_suffix_len len segment
+  else if String.starts_with "gt;" segment then
+    ">" ++ String.slice entity_gt_suffix_len len segment
+  else if String.starts_with "quot;" segment then
+    "\"" ++ String.slice entity_quot_suffix_len len segment
+  else if String.starts_with "#39;" segment then
+    "'" ++ String.slice entity_apos_suffix_len len segment
+  else if String.starts_with "nbsp;" segment then
+    " " ++ String.slice entity_nbsp_suffix_len len segment
+  else
+    "&" ++ segment
+
+decode_html_entities : String -> String
+let decode_html_entities text =
+  match String.split "&" text with
+  | [] -> ""
+  | [first, ...rest] -> first ++ String.join "" (List.map decode_entity_segment rest)
+
+/// Strips HTML tags (`<...>`, respecting quoted attribute values) and decodes
+/// `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, and `&nbsp;` (to ASCII space) in
+/// a single non-recursive pass so escaped markup is never double-decoded.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let plain = Safe.html_to_text "<p>Hello &amp; <b>welcome</b>!</p>" // "Hello & welcome!"
+/// ```
+html_to_text : String -> String
+let html_to_text text = text |> strip_html_tags |> decode_html_entities
+
+is_csv_formula_trigger : String -> Bool
+let is_csv_formula_trigger ch =
+  ch == "=" || ch == "+" || ch == "-" || ch == "@" || ch == "\t" || ch == "\r"
+
+/// Neutralizes OWASP spreadsheet CSV formula injection by prefixing a leading
+/// single quote (`"'"`) whenever `cell` starts with `=`, `+`, `-`, `@`, `\t`,
+/// or `\r`.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let neutralized = Safe.escape_csv_formula "=SUM(A1:A10)" // "'=SUM(A1:A10)"
+/// let normal = Safe.escape_csv_formula "total" // "total"
+/// ```
+escape_csv_formula : String -> String
+let escape_csv_formula cell =
+  match String.char_at 0 cell with
+  | Some first -> if is_csv_formula_trigger first then "'" ++ cell else cell
+  | None -> cell
+
+is_control_or_del : String -> Bool
+let is_control_or_del ch =
+  match Ascii.code_point ch with
+  | Some cp -> cp <= ascii_control_max || cp == ascii_del
+  | None -> true
+
+has_control_or_del : String -> Bool
+let has_control_or_del text = List.any is_control_or_del (String.chars text)
+
+/// Parses a safe relative application redirect path (`SafeRedirectPath`).
+///
+/// Requires `raw` to start with a single `"/"` and rejects protocol-relative
+/// prefixes (`"//"`), backslashes (`"\\"`), external URL schemes, and ASCII
+/// control characters (`<= 31`, including `CR`, `LF`, `NUL`, `TAB`, and `DEL`).
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let ok = Safe.parse_redirect_path "/account/billing"
+/// let blocked = Safe.parse_redirect_path "//evil.example"
+/// ```
+parse_redirect_path : String -> Result SafeError SafeRedirectPath
+let parse_redirect_path raw =
+  let valid_start = String.starts_with "/" raw && not (String.starts_with "//" raw)
+  let no_backslash = not (String.contains "\\" raw)
+  let no_controls = not (has_control_or_del raw)
+  if valid_start && no_backslash && no_controls then
+    Ok (SafeRedirectPath raw)
+  else
+    Err (UnsafeRedirect raw)
+
+/// Extracts the underlying relative path string from a `SafeRedirectPath`.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let path = Result.map Safe.redirect_path_value (Safe.parse_redirect_path "/home")
+/// ```
+redirect_path_value : SafeRedirectPath -> String
+let redirect_path_value (SafeRedirectPath raw) = raw
+
+utf8_char_bytes : String -> Int
+let utf8_char_bytes ch =
+  match Ascii.code_point ch with
+  | Some cp ->
+    if cp <= utf8_one_byte_max then
+      1
+    else if cp <= utf8_two_byte_max then
+      2
+    else if cp <= utf8_three_byte_max then
+      3
+    else
+      4
+  | None -> 4
+
+utf8_byte_length : String -> Int
+let utf8_byte_length text = text |> String.chars |> List.map utf8_char_bytes |> List.sum
+
+filename_stem_upper : String -> String
+let filename_stem_upper name =
+  let base =
+    match String.index_of "." name with
+    | Some idx -> String.slice 0 idx name
+    | None -> name
+  String.to_upper (String.trim_end base)
+
+is_windows_reserved_name : String -> Bool
+let is_windows_reserved_name name =
+  let stem = filename_stem_upper name
+  List.any (== stem) windows_reserved_names
+
+has_safe_filename_chars : String -> Bool
+let has_safe_filename_chars raw =
+  not (String.contains "/" raw) && not (String.contains "\\" raw) && not (has_control_or_del raw)
+
+has_safe_filename_shape : String -> Bool
+let has_safe_filename_shape raw =
+  raw != ""
+    && raw != "."
+    && raw != ".."
+    && not (String.ends_with "." raw)
+    && not (String.ends_with " " raw)
+
+/// Parses a safe single filename (`SafeFilename`), rejecting empty strings,
+/// names exceeding 255 UTF-8 bytes, `"/"` or `"\\"` separators, NUL and ASCII
+/// control characters (`<= 31` and `127`), `"."` and `".."`, trailing dots or
+/// spaces, and case-insensitive Windows reserved device names (`CON`, `PRN`,
+/// `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, with or without extensions).
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let ok = Safe.parse_filename "quarterly-report.csv"
+/// let blocked = Safe.parse_filename "../etc/passwd"
+/// ```
+parse_filename : String -> Result SafeError SafeFilename
+let parse_filename raw =
+  let valid =
+    has_safe_filename_shape raw
+      && utf8_byte_length raw <= max_filename_bytes
+      && has_safe_filename_chars raw
+      && not (is_windows_reserved_name raw)
+  if valid then Ok (SafeFilename raw) else Err (UnsafeFilename raw)
+
+/// Extracts the underlying filename string from a `SafeFilename`.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let name = Result.map Safe.filename_value (Safe.parse_filename "notes.txt")
+/// ```
+filename_value : SafeFilename -> String
+let filename_value (SafeFilename raw) = raw
+
+is_safe_header_char : String -> Bool
+let is_safe_header_char ch =
+  match Ascii.code_point ch with
+  | Some cp -> cp == ascii_tab || (cp > ascii_control_max && cp != ascii_del)
+  | None -> false
+
+/// Strips HTTP header-injection characters from `value`, removing `CR`, `LF`,
+/// `NUL`, all ASCII control characters `< 32` except horizontal tab (`\t`), and
+/// `DEL` (`127`).
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let clean = Safe.sanitize_header_value "ok\r\nSet-Cookie: evil=1" // "okSet-Cookie: evil=1"
+/// ```
+sanitize_header_value : String -> String
+let sanitize_header_value value =
+  value |> String.chars |> List.filter is_safe_header_char |> String.join ""
+
+/// An empty `Content-Security-Policy` builder containing no directives.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let header = Safe.csp_to_header Safe.csp_empty // ""
+/// ```
+csp_empty : Csp
+let csp_empty = Csp []
+
+is_valid_csp_name_char : String -> Bool
+let is_valid_csp_name_char ch = Ascii.is_alnum ch || ch == "-"
+
+is_valid_csp_source_char : String -> Bool
+let is_valid_csp_source_char ch = not (is_control_or_del ch) && ch != ";" && ch != "," && ch != " "
+
+validate_csp_name : String -> Result SafeError String
+let validate_csp_name name =
+  if name == "" then
+    Err EmptyDirective
+  else if List.all is_valid_csp_name_char (String.chars name) then
+    Ok name
+  else
+    Err (HeaderInjection name)
+
+validate_csp_source : String -> Result SafeError String
+let validate_csp_source src =
+  if src == "" then
+    Err EmptyDirective
+  else if List.all is_valid_csp_source_char (String.chars src) then
+    Ok src
+  else
+    Err (HeaderInjection src)
+
+validate_csp_sources : List String -> Result SafeError (List String)
+let validate_csp_sources sources =
+  loop : List String -> Result SafeError (List String)
+  let rec loop remaining =
+    match remaining with
+    | [] -> Ok sources
+    | [src, ...rest] ->
+      match validate_csp_source src with
+      | Ok _ -> loop rest
+      | Err err -> Err err
+  loop sources
+
+/// Appends a CSP directive (`name` plus zero or more `sources`) to `policy`.
+///
+/// Fails with `EmptyDirective` if `name` or any source token is empty, or with
+/// `HeaderInjection` if `name` is not an ASCII token (`[A-Za-z0-9-]+`) or any
+/// source contains `CR`, `LF`, `NUL`, `";"`, `","`, whitespace, or control
+/// characters. An empty `sources` list is permitted for valueless directives
+/// such as `upgrade-insecure-requests`.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let policy =
+///   Safe.csp_empty
+///   |> Safe.csp_directive "default-src" ["'self'"]
+///   |> Result.bind (Safe.csp_directive "upgrade-insecure-requests" [])
+/// ```
+csp_directive : String -> List String -> Csp -> Result SafeError Csp
+let csp_directive name sources (Csp directives) =
+  match (validate_csp_name name, validate_csp_sources sources) with
+  | (Ok valid_name, Ok valid_sources) -> Ok (Csp (directives ++ [(valid_name, valid_sources)]))
+  | (Err err, _) -> Err err
+  | (_, Err err) -> Err err
+
+format_csp_directive : (String, List String) -> String
+let format_csp_directive (name, sources) =
+  match sources with
+  | [] -> name
+  | _ -> name ++ " " ++ String.join " " sources
+
+/// Serializes a `Csp` policy into its `Content-Security-Policy` HTTP header
+/// value (`"; "`-delimited directives).
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let header =
+///   Safe.csp_directive "default-src" ["'self'"] Safe.csp_empty |> Result.map Safe.csp_to_header
+/// ```
+csp_to_header : Csp -> String
+let csp_to_header (Csp directives) = directives |> List.map format_csp_directive |> String.join "; "
+
+/// Constructs a validated `Strict-Transport-Security` (`Hsts`) header
+/// configuration from `max_age` (seconds, must be `>= 0`),
+/// `include_subdomains`, and `preload`.
+///
+/// Rejects negative `max_age` values with `NegativeMaxAge`.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let cfg = Safe.hsts 31536000 true true
+/// ```
+hsts : Int -> Bool -> Bool -> Result SafeError Hsts
+let hsts max_age include_subdomains preload =
+  if max_age < 0 then
+    Err (NegativeMaxAge max_age)
+  else
+    Ok (Hsts { max_age = max_age; include_subdomains = include_subdomains; preload = preload })
+
+/// Serializes an `Hsts` configuration into its canonical RFC 6797
+/// `Strict-Transport-Security` header value.
+///
+/// ```flick
+/// import Flint.Safe as Safe
+///
+/// let header = Result.map Safe.hsts_to_header (Safe.hsts 31536000 true false)
+/// ```
+hsts_to_header : Hsts -> String
+let hsts_to_header (Hsts cfg) =
+  let base = "max-age=" ++ Int.to_string cfg.max_age
+  let with_sub = if cfg.include_subdomains then base ++ "; includeSubDomains" else base
+  if cfg.preload then with_sub ++ "; preload" else with_sub
+
+/// Canonical JSON codec encoding and decoding a `SafeRedirectPath` as a JSON
+/// string validated via `parse_redirect_path`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Safe as Safe
+///
+/// let encoded =
+///   Safe.parse_redirect_path "/dashboard" |> Result.map (Codec.encode_result Safe.redirect_path_json)
+/// ```
+redirect_path_json : PureCodec Json SafeRedirectPath
+let redirect_path_json =
+  Codec.transform_result
+    (fun raw ->
+      match parse_redirect_path raw with
+      | Ok path -> Ok path
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    redirect_path_value
+    String.json
+
+/// Canonical JSON codec encoding and decoding a `SafeFilename` as a JSON
+/// string validated via `parse_filename`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Safe as Safe
+///
+/// let encoded =
+///   Safe.parse_filename "report.pdf" |> Result.map (Codec.encode_result Safe.filename_json)
+/// ```
+filename_json : PureCodec Json SafeFilename
+let filename_json =
+  Codec.transform_result
+    (fun raw ->
+      match parse_filename raw with
+      | Ok name -> Ok name
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    filename_value
+    String.json
