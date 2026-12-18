@@ -36,6 +36,21 @@ let slug_tests = [
         (Text.slugify "ÁÀÂÄÃÅ ÉÈÊË ÍÌÎÏ ÓÒÔÖÕØ ÚÙÛÜ Ñ Ç Æ Œ ÝŸ"),
     ]
   ),
+  Test.test "slugify handles uppercase non-ASCII Latin letters consistently" (fun () ->
+    Test.all [
+      Test.equal "o" (Text.slugify "Ø"),
+      Test.equal "ss" (Text.slugify "ẞ"),
+      Test.equal "ae" (Text.slugify "Æ"),
+      Test.equal "oe" (Text.slugify "Œ"),
+      Test.equal "e" (Text.slugify "É"),
+      Test.equal "u" (Text.slugify "Ü"),
+      Test.equal "n" (Text.slugify "Ñ"),
+      Test.equal "d-th-d-l" (Text.slugify "Ð Þ Đ Ł"),
+      Test.equal "o-ss-ae-oe-e-u-n" (Text.slugify "Ø ẞ Æ Œ É Ü Ñ"),
+      Test.equal "oresund-grosse-strasse" (Text.slugify "ØRESUND GROẞE STRAẞE"),
+      Test.equal "aeon-oeuvre-eleve-uber-nino" (Text.slugify "ÆON & ŒUVRE: ÉLÈVE ÜBER NIÑO"),
+    ]
+  ),
 ]
 
 casing_and_whitespace_tests : List Test.Test

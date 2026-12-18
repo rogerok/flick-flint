@@ -21,10 +21,12 @@ This contract summarizes the non-negotiable architectural invariants for `flick-
 
 ## 4. Complement `std` Without Duplication (ADR-0003)
 - Do not reimplement functionality already provided by Flick `std` or official `http`:
-  - `DateTime` instants/timezones, `Duration`, `Cron`
+  - `DateTime` instants/timezones, `Duration` typed duration values, `Cron`
   - `ByteSize`
   - `Net` (`IpAddress`, `IpNetwork`, `MacAddress`, `DomainName`, `Host`, `SocketAddress`)
-  - `Path`, `Markdown`, `Redacted`, `Jwt`, `Crypto`, `Http.*`, `String.*_case`
+  - `Path`, `Markdown`, `Redacted`, `Jwt`, `Crypto`, `Http.*`
+  - `std.String` casing functions: `camel_case`, `pascal_case`, `snake_case`, `kebab_case`, `constant_case`, `config_case`, `no_case`
+- Complementary helpers omitted by `std` are explicitly in scope, including `Flint.Text.title_case` and `Flint.Text.sentence_case`, and human-readable formatting/humanization helpers such as signed `Flint.Format.duration_human` and relative-time `Flint.Format.relative_seconds`.
 
 ## 5. Verification, Property Testing & Documentation
 - Every public domain module under `src/Flint/` must ship with:

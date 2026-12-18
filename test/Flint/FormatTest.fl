@@ -58,10 +58,19 @@ let decimal_and_percent_tests = [
       Test.equal (Ok "10.00") (Format.decimal_with Format.default_decimal_options 9.999),
       Test.equal (Ok "1.01") (Format.decimal_with Format.default_decimal_options 1.005),
       Test.equal (Ok "0.0000001") (Format.decimal 7 1e-7),
+      Test.equal (Ok "0.00000015") (Format.decimal 8 1.5e-7),
+      Test.equal (Ok "0.0000002") (Format.decimal 7 1.5e-7),
       Test.equal (Ok "0.00") (Format.decimal 2 1e-7),
+      Test.equal (Ok "0.00") (Format.decimal 2 (-1e-7)),
+      Test.equal (Ok "1000000000000000000000.00") (Format.decimal 2 1e21),
+      Test.equal (Ok "1500000000000000000000.00") (Format.decimal 2 1.5e21),
+      Test.equal (Ok "-1500000000000000000000.00") (Format.decimal 2 (-1.5e21)),
       Test.equal
         (Ok "1,000,000,000,000,000,000,000.00")
         (Format.decimal_with Format.default_decimal_options 1e21),
+      Test.equal
+        (Ok "1,500,000,000,000,000,000,000.00")
+        (Format.decimal_with Format.default_decimal_options 1.5e21),
     ]
   ),
   Test.test "decimal and decimal_with reject negative precision and non-finite floats" (fun () ->
@@ -112,6 +121,9 @@ let compact_and_ordinal_tests = [
       Test.equal (Ok "1B") (Format.compact_number 1000000000.0),
       Test.equal (Ok "1.5T") (Format.compact_number 1500000000000.0),
       Test.equal (Ok "1000T") (Format.compact_number 1e15),
+      Test.equal (Ok "1000000000T") (Format.compact_number 1e21),
+      Test.equal (Ok "1500000000T") (Format.compact_number 1.5e21),
+      Test.equal (Ok "0") (Format.compact_number 1e-7),
       Test.equal (Err Format.NonFiniteNumber) (Format.compact_number Float.nan),
       Test.equal (Err Format.NonFiniteNumber) (Format.compact_number Float.infinity),
       Test.equal (Err Format.NonFiniteNumber) (Format.compact_number (-Float.infinity)),

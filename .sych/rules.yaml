@@ -81,7 +81,7 @@ rules:
     applies_to:
       paths:
         - "src/**/*.fl"
-    statement: "Do not duplicate domains or utilities already provided by Flick `std` or official `http` packages (including `std.DateTime`, `Duration`, `Cron`, `ByteSize`, `Net`, `Path`, `Markdown`, `Redacted`, `Jwt`, `Crypto`, `Http.*`, `String.*_case`)."
+    statement: "Do not duplicate domains or utilities already provided by Flick `std` or official `http` packages (including `std.DateTime` instants/timezones, `std.Duration` typed duration values, `Cron`, `ByteSize`, `Net`, `Path`, `Markdown`, `Redacted`, `Jwt`, `Crypto`, `Http.*`, and the 7 `std.String` casing functions: `camel_case`, `pascal_case`, `snake_case`, `kebab_case`, `constant_case`, `config_case`, `no_case`). Human-readable formatting/humanization helpers (such as signed duration strings and relative-time phrases in `Flint.Format`) and casing functions omitted by `std.String` (such as `title_case` and `sentence_case` in `Flint.Text`) complement rather than duplicate `std`."
     rationale: "Avoiding parallel incompatible APIs keeps `flick-flint` focused and cohesive alongside Flick 0.3 `std` (ADR-0003)."
     contract_refs:
       - ".sych/contracts/library-invariants.md"

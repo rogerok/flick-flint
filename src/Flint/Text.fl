@@ -3,6 +3,11 @@
 /// indentation, word wrapping, truncation, masking, word counting, and
 /// delimiter/affix utilities.
 ///
+/// `title_case` and `sentence_case` are included here because `std.String`
+/// provides only identifier casing (`camel_case`, `pascal_case`, `snake_case`,
+/// `kebab_case`, `constant_case`, `config_case`, and `no_case`) and omits
+/// prose title/sentence casing.
+///
 /// ```flick
 /// import Flint.Text as Text
 ///
@@ -37,16 +42,25 @@ import Flint.Internal.Ascii as Ascii
 
 type SlugToken = Skip | Sep | Keep String
 
+// Non-decomposing Latin letters and ligatures (both uppercase and lowercase
+// forms, so transliteration does not depend on host case-folding quirks).
 special_latin : List (Int, String)
 let special_latin = [
+  (0x00C6, "ae"),
+  (0x00D0, "d"),
+  (0x00D8, "o"),
+  (0x00DE, "th"),
   (0x00DF, "ss"),
   (0x00E6, "ae"),
   (0x00F0, "d"),
   (0x00F8, "o"),
   (0x00FE, "th"),
+  (0x0110, "d"),
   (0x0111, "d"),
   (0x0131, "i"),
+  (0x0141, "l"),
   (0x0142, "l"),
+  (0x0152, "oe"),
   (0x0153, "oe"),
   (0x1E9E, "ss"),
 ]
@@ -100,7 +114,7 @@ let slug_step (has_content, pending_sep) ch =
 /// ```
 slugify : String -> String
 let slugify text =
-  let normalized = String.normalize String.NFD (String.to_lower text)
+  let normalized = String.to_lower (String.normalize String.NFD text)
   let (_, pieces) = List.map_accum (false, false) slug_step (String.chars normalized)
   String.join "" pieces
 
