@@ -1,0 +1,72 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    name: Check, Test (VM / Go / JS), Docs, and Pack
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+
+      - name: Setup Flick 0.3.0
+        uses: bondiano/flick-lang@3abacb47c036ea0abfc2405747603bec1289f9f5 # v0.3.0
+        with:
+          version: v0.3.0
+
+      - name: Setup Go
+        uses: actions/setup-go@v7
+        with:
+          go-version: "1.24"
+          cache: false
+
+      # pnpm 12.16.1 is read from `packageManager` in package.json
+      - name: Setup pnpm
+        uses: pnpm/action-setup@v6
+
+      - name: Setup Node.js 24
+        uses: actions/setup-node@v7
+        with:
+          node-version: "24"
+          cache: pnpm
+
+      - name: Install locked Flick dependencies
+        run: flick install --locked
+
+      - name: Install locked JS runtime dependencies
+        run: pnpm install --frozen-lockfile
+
+      - name: Check formatting
+        run: flick fmt --check
+
+      - name: Check types and lints
+        run: flick check --warnings-as-errors
+
+      - name: Run tests (VM)
+        run: flick test --forbid-only --target vm
+
+      - name: Run tests (Go)
+        run: flick test --forbid-only --target go
+
+      - name: Run tests (JS)
+        run: flick test --forbid-only --target js
+
+      - name: Check documentation examples
+        run: flick doc --check-examples --out-dir .flick/doc-check --target vm
+
+      - name: Verify deterministic package tarball
+        run: flick pack --out-dir .flick/pack
