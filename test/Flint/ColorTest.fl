@@ -1,0 +1,420 @@
+module Flint.ColorTest exposing (tests)
+
+import Codec
+import Flint.Color as Color
+import Flint.Internal.Math as Math
+import Gen
+import Json
+import Test
+
+color_approx_eq : Float -> Color.Color -> Color.Color -> Bool
+let color_approx_eq tol a b =
+  Math.approx_eq tol (Color.red a) (Color.red b)
+    && Math.approx_eq tol (Color.green a) (Color.green b)
+    && Math.approx_eq tol (Color.blue a) (Color.blue b)
+    && Math.approx_eq tol (Color.alpha a) (Color.alpha b)
+
+expect_ok_color :
+  String -> Result Color.ColorError Color.Color -> (Color.Color -> Test.Assertion) -> Test.Assertion
+let expect_ok_color label res check =
+  match res with
+  | Ok color -> check color
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+decode_color_json_str : String -> Result SchemaError Color.Color
+let decode_color_json_str raw = Json.parse raw |> Result.bind (Codec.decode_result Color.json)
+
+roundtrip_color_json : Color.Color -> Result SchemaError Color.Color
+let roundtrip_color_json color =
+  Codec.encode_result Color.json color
+  |> Result.bind (fun encoded -> decode_color_json_str (Json.stringify encoded))
+
+constructor_and_accessor_tests : List Test.Test
+let constructor_and_accessor_tests = [
+  Test.test
+    "from_rgb, from_rgba, from_rgb8, from_rgba8 construct valid colors and normalize -0.0"
+    (fun () ->
+      Test.all [
+        expect_ok_color "from_rgb" (Color.from_rgb 0.25 0.5 0.75) (fun c ->
+          Test.all [
+            Test.equal 0.25 (Color.red c),
+            Test.equal 0.5 (Color.green c),
+            Test.equal 0.75 (Color.blue c),
+            Test.equal 1.0 (Color.alpha c),
+          ]
+        ),
+        expect_ok_color "neg_zero" (Color.from_rgba (-0.0) 0.0 1.0 (-0.0)) (fun c ->
+          expect_ok_color "pos_zero" (Color.from_rgba 0.0 0.0 1.0 0.0) (fun c2 ->
+            Test.all [
+              Test.equal c2 c,
+              Test.equal (hash c2) (hash c),
+              Test.equal "Color(0, 0, 1, 0)" (show c),
+            ]
+          )
+        ),
+        expect_ok_color "from_rgb8" (Color.from_rgb8 255 128 0) (fun c ->
+          Test.all [
+            Test.equal { r = 255; g = 128; b = 0; a = 1.0 } (Color.to_rgb8 c),
+            Test.equal "#ff8000" (display c),
+          ]
+        ),
+        expect_ok_color "from_rgba8" (Color.from_rgba8 16 32 48 0.5) (fun c ->
+          Test.all [
+            Test.equal { r = 16; g = 32; b = 48; a = 0.5 } (Color.to_rgb8 c),
+            Test.equal "#10203080" (display c),
+          ]
+        ),
+      ]
+    ),
+  Test.test "constructors reject out-of-range and non-finite channels" (fun () ->
+    Test.all [
+      Test.equal (Err (Color.ChannelOutOfRange "r" (-0.1))) (Color.from_rgb (-0.1) 0.0 0.0),
+      Test.equal (Err (Color.ChannelOutOfRange "g" 1.1)) (Color.from_rgb 0.0 1.1 0.0),
+      Test.equal (Err (Color.ChannelOutOfRange "b" 2.0)) (Color.from_rgb 0.0 0.0 2.0),
+      Test.equal (Err (Color.InvalidAlpha (-0.01))) (Color.from_rgba 0.0 0.0 0.0 (-0.01)),
+      Test.equal (Err (Color.InvalidAlpha 1.01)) (Color.from_rgba 0.0 0.0 0.0 1.01),
+      Test.equal (Err Color.NonFiniteChannel) (Color.from_rgb Float.nan 0.0 0.0),
+      Test.equal (Err Color.NonFiniteChannel) (Color.from_rgb 0.0 Float.infinity 0.0),
+      Test.equal (Err Color.NonFiniteChannel) (Color.from_rgba 0.0 0.0 0.0 (-Float.infinity)),
+      Test.equal (Err (Color.ChannelOutOfRange "r" (-1.0))) (Color.from_rgb8 (-1) 0 0),
+      Test.equal (Err (Color.ChannelOutOfRange "b" 256.0)) (Color.from_rgb8 0 0 256),
+      Test.equal (Err (Color.InvalidAlpha 2.0)) (Color.from_rgba8 0 0 0 2.0),
+    ]
+  ),
+]
+
+hex_and_css_tests : List Test.Test
+let hex_and_css_tests = [
+  Test.test "from_hex parses #RGB, #RGBA, #RRGGBB, and #RRGGBBAA" (fun () ->
+    Test.all [
+      expect_ok_color "rgb3" (Color.from_hex "#f80") (fun c ->
+        Test.all [
+          Test.equal "#ff8800" (Color.to_hex c),
+          Test.equal "#ff8800ff" (Color.to_hex_rgba c),
+          Test.equal "#ff8800" (display c),
+        ]
+      ),
+      expect_ok_color "rgba4" (Color.from_hex "#0F8C") (fun c ->
+        Test.all [
+          Test.equal "#00ff88" (Color.to_hex c),
+          Test.equal "#00ff88cc" (Color.to_hex_rgba c),
+          Test.equal "#00ff88cc" (display c),
+        ]
+      ),
+      expect_ok_color "rrggbb" (Color.from_hex "#1a2B3c") (fun c ->
+        Test.equal { r = 26; g = 43; b = 60; a = 1.0 } (Color.to_rgb8 c)
+      ),
+      expect_ok_color "rrggbbaa" (Color.from_hex "#ff000080") (fun c ->
+        Test.all [
+          Test.equal "#ff000080" (Color.to_hex_rgba c),
+          Test.is_true "alpha ~0.502" (Math.approx_eq 1e-4 (128.0 / 255.0) (Color.alpha c)),
+        ]
+      ),
+      Test.equal (Err (Color.InvalidHex "")) (Color.from_hex ""),
+      Test.equal (Err (Color.InvalidHex "#")) (Color.from_hex "#"),
+      Test.equal (Err (Color.InvalidHex "ff0000")) (Color.from_hex "ff0000"),
+      Test.equal (Err (Color.InvalidHex "facade")) (Color.from_hex "facade"),
+      Test.equal (Err (Color.InvalidHex "#12345")) (Color.from_hex "#12345"),
+      Test.equal (Err (Color.InvalidHex "#gggggg")) (Color.from_hex "#gggggg"),
+      Test.equal (Err (Color.InvalidHex " #fff ")) (Color.from_hex " #fff "),
+    ]
+  ),
+  Test.test "parse_css handles hex, rgb, rgba, hsl, hsla, units, and CSS Color 4" (fun () ->
+    Test.all [
+      Test.equal (Color.from_hex "#ff8000") (Color.parse_css "  #ff8000  "),
+      Test.equal (Color.from_rgb8 255 128 0) (Color.parse_css "rgb(255, 128, 0)"),
+      Test.equal (Color.from_rgb8 255 128 0) (Color.parse_css "RGB(255, 128, 0)"),
+      Test.equal (Color.from_rgba8 255 128 0 0.5) (Color.parse_css "rgba(255, 128, 0, .5)"),
+      Test.equal (Color.from_rgba8 255 128 0 0.5) (Color.parse_css "rgb(255 128 0 / 50%)"),
+      Test.equal (Color.from_rgb 1.0 0.5 0.0) (Color.parse_css "rgb(100%, 50%, 0%)"),
+      Test.equal (Color.from_rgb 0.0 1.0 0.0) (Color.parse_css "hsl(120, 100%, 50%)"),
+      Test.equal (Color.from_rgb 0.0 1.0 0.0) (Color.parse_css "hsl(120deg, 100%, 50%)"),
+      Test.equal (Color.from_rgb 0.0 1.0 1.0) (Color.parse_css "hsl(0.5turn 100% 50%)"),
+      Test.equal (Color.from_rgb 0.0 1.0 1.0) (Color.parse_css "hsl(200grad, 100%, 50%)"),
+      expect_ok_color "hsla" (Color.parse_css "hsla(240, 100%, 50%, 0.25)") (fun c ->
+        expect_ok_color "expected_blue" (Color.from_rgba 0.0 0.0 1.0 0.25) (fun expected ->
+          Test.is_true "hsla matches blue 0.25" (color_approx_eq 1e-9 expected c)
+        )
+      ),
+      expect_ok_color "hsl_rad" (Color.parse_css "hsl(3.141592653589793rad, 100%, 50%)") (fun c ->
+        expect_ok_color "cyan" (Color.from_rgb 0.0 1.0 1.0) (fun expected ->
+          Test.is_true "rad hue matches cyan" (color_approx_eq 1e-9 expected c)
+        )
+      ),
+    ]
+  ),
+  Test.test "parse_css rejects invalid syntax and out-of-range values" (fun () ->
+    Test.all [
+      Test.equal (Err (Color.InvalidCssColor "red")) (Color.parse_css "red"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(1, 2)")) (Color.parse_css "rgb(1, 2)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(1, 2, 3,)")) (Color.parse_css "rgb(1, 2, 3,)"),
+      Test.equal
+        (Err (Color.InvalidCssColor "rgb(1, 2, 3 / 0.5)"))
+        (Color.parse_css "rgb(1, 2, 3 / 0.5)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(NaN, 0, 0)")) (Color.parse_css "rgb(NaN, 0, 0)"),
+      Test.equal
+        (Err (Color.InvalidCssColor "hsl(120, 100, 50%)"))
+        (Color.parse_css "hsl(120, 100, 50%)"),
+      Test.equal (Err (Color.ChannelOutOfRange "r" 300.0)) (Color.parse_css "rgb(300, 0, 0)"),
+      Test.equal (Err (Color.InvalidAlpha 1.5)) (Color.parse_css "rgba(0, 0, 0, 1.5)"),
+      Test.equal (Err Color.NonFiniteChannel) (Color.parse_css "hsl(1e308turn, 50%, 50%)"),
+    ]
+  ),
+  Test.test "CSS formatters produce canonical strings" (fun () ->
+    Test.all [
+      expect_ok_color "opaque" (Color.from_rgb8 255 128 0) (fun c ->
+        Test.all [
+          Test.equal "rgb(255, 128, 0)" (Color.to_css_rgb c),
+          Test.equal "rgba(255, 128, 0, 1)" (Color.to_css_rgba c),
+          Test.equal "hsl(30, 100%, 50%)" (Color.to_css_hsl c),
+        ]
+      ),
+      expect_ok_color "translucent" (Color.from_rgba8 0 255 0 0.5) (fun c ->
+        Test.all [
+          Test.equal "rgb(0, 255, 0)" (Color.to_css_rgb c),
+          Test.equal "rgba(0, 255, 0, 0.5)" (Color.to_css_rgba c),
+          Test.equal "hsla(120, 100%, 50%, 0.5)" (Color.to_css_hsl c),
+        ]
+      ),
+    ]
+  ),
+]
+
+hsl_and_hsv_tests : List Test.Test
+let hsl_and_hsv_tests = [
+  Test.test "from_hsl and from_hsv convert primaries, grays, and wrapped hues" (fun () ->
+    Test.all [
+      Test.equal (Color.from_rgb 1.0 0.0 0.0) (Color.from_hsl 0.0 1.0 0.5),
+      Test.equal (Color.from_rgb 1.0 0.0 0.0) (Color.from_hsl 360.0 1.0 0.5),
+      Test.equal (Color.from_rgb 1.0 0.0 1.0) (Color.from_hsl (-60.0) 1.0 0.5),
+      Test.equal (Color.from_rgb 0.0 1.0 0.0) (Color.from_hsl 480.0 1.0 0.5),
+      Test.equal (Color.from_rgb 1.0 0.0 0.0) (Color.from_hsl (-1e-17) 1.0 0.5),
+      Test.equal (Color.from_rgb 0.0 1.0 1.0) (Color.from_hsv 180.0 1.0 1.0),
+      Test.equal (Color.from_rgb 1.0 1.0 0.0) (Color.from_hsv (-300.0) 1.0 1.0),
+      Test.equal (Color.from_rgb 0.0 0.0 0.0) (Color.from_hsv 120.0 0.5 0.0),
+      Test.equal (Err Color.NonFiniteChannel) (Color.from_hsl Float.nan 0.5 0.5),
+      Test.equal (Err (Color.ChannelOutOfRange "s" 1.5)) (Color.from_hsl 0.0 1.5 0.5),
+      Test.equal (Err (Color.ChannelOutOfRange "l" (-0.2))) (Color.from_hsl 0.0 0.5 (-0.2)),
+      Test.equal (Err Color.NonFiniteChannel) (Color.from_hsv Float.infinity 0.5 0.5),
+      Test.equal (Err (Color.ChannelOutOfRange "v" 1.2)) (Color.from_hsv 0.0 0.5 1.2),
+    ]
+  ),
+  Test.test "to_hsl and to_hsv handle primaries and achromatic colors" (fun () ->
+    Test.all [
+      expect_ok_color "blue" (Color.from_rgba 0.0 0.0 1.0 0.75) (fun c ->
+        Test.all [
+          Test.equal { h = 240.0; s = 1.0; l = 0.5; a = 0.75 } (Color.to_hsl c),
+          Test.equal { h = 240.0; s = 1.0; v = 1.0; a = 0.75 } (Color.to_hsv c),
+        ]
+      ),
+      expect_ok_color "gray" (Color.from_rgb 0.5 0.5 0.5) (fun c ->
+        Test.all [
+          Test.equal { h = 0.0; s = 0.0; l = 0.5; a = 1.0 } (Color.to_hsl c),
+          Test.equal { h = 0.0; s = 0.0; v = 0.5; a = 1.0 } (Color.to_hsv c),
+        ]
+      ),
+    ]
+  ),
+]
+
+transform_and_wcag_tests : List Test.Test
+let transform_and_wcag_tests = [
+  Test.test "with_alpha, mix, and alpha_composite behave accurately" (fun () ->
+    match
+      (Color.from_rgb 0.0 0.0 0.0, Color.from_rgb 1.0 1.0 1.0, Color.from_rgba 0.0 0.0 0.0 0.5)
+    with
+    | (Ok black, Ok white, Ok half_black) ->
+      let clear = Color.from_rgba 1.0 0.0 0.0 0.0
+      Test.all [
+        Test.equal (Ok half_black) (Color.with_alpha 0.5 black),
+        Test.equal (Err (Color.InvalidAlpha 1.5)) (Color.with_alpha 1.5 black),
+        Test.equal (Ok black) (Color.mix 0.0 black white),
+        Test.equal (Ok white) (Color.mix 1.0 black white),
+        Test.equal (Color.from_rgb 0.5 0.5 0.5) (Color.mix 0.5 black white),
+        Test.equal (Err (Color.ChannelOutOfRange "t" 1.2)) (Color.mix 1.2 black white),
+        Test.equal (Err Color.NonFiniteChannel) (Color.mix Float.nan black white),
+        Test.equal (Color.from_rgb 0.5 0.5 0.5) (Ok (Color.alpha_composite half_black white)),
+        Test.equal black (Color.alpha_composite black white),
+        expect_ok_color "clear" clear (fun c ->
+          Test.all [
+            Test.equal white (Color.alpha_composite c white),
+            Test.equal (Color.from_rgba 0.0 0.0 0.0 0.0) (Ok (Color.alpha_composite c c)),
+          ]
+        ),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+  Test.test "lighten, darken, saturate, desaturate, hue, complement, invert, grayscale" (fun () ->
+    match Color.from_rgba 1.0 0.0 0.0 0.6 with
+    | Err _ -> Test.is_true "setup failed" false
+    | Ok red_semi ->
+      let comp = Color.complement red_semi
+      let inv = Color.invert red_semi
+      let gray = Color.grayscale red_semi
+      Test.all [
+        Test.equal 0.6 (Color.alpha (Color.lighten 0.2 red_semi)),
+        Test.is_true
+          "lighten raises lightness"
+          ((Color.to_hsl (Color.lighten 0.2 red_semi)).l > 0.65),
+        Test.is_true
+          "darken lowers lightness"
+          ((Color.to_hsl (Color.darken 0.2 red_semi)).l < 0.35),
+        Test.equal 0.0 (Color.to_hsl (Color.desaturate 1.0 red_semi)).s,
+        Test.equal 1.0 (Color.to_hsl (Color.saturate 0.5 red_semi)).s,
+        Test.is_true "complement of red is cyan" (Math.approx_eq 1e-9 180.0 (Color.to_hsl comp).h),
+        Test.equal 0.6 (Color.alpha comp),
+        Test.equal (Color.from_rgba 0.0 1.0 1.0 0.6) (Ok inv),
+        Test.is_true
+          "grayscale red uses 0.2126 weight"
+          (Math.approx_eq 1e-9 0.2126 (Color.red gray)),
+        Test.equal (Color.red gray) (Color.green gray),
+        Test.equal 0.6 (Color.alpha gray),
+        Test.equal red_semi (Color.lighten Float.nan red_semi),
+        Test.equal red_semi (Color.adjust_hue Float.infinity red_semi),
+      ]
+  ),
+  Test.test
+    "WCAG 2.1 luminance, contrast_ratio with compositing, meets_wcag, readable_text"
+    (fun () ->
+      match
+        (
+          Color.from_hex "#000000",
+          Color.from_hex "#ffffff",
+          Color.from_rgba 0.0 0.0 0.0 0.5,
+          Color.from_rgba 0.0 0.0 0.0 0.0,
+        )
+      with
+      | (Ok black, Ok white, Ok half_black, Ok clear) ->
+        let ratio_half = Color.contrast_ratio half_black white
+        let yellow_res = Color.from_hex "#ffff00"
+        let navy_res = Color.from_hex "#000080"
+        Test.all [
+          Test.equal 0.0 (Color.relative_luminance black),
+          Test.equal 1.0 (Color.relative_luminance white),
+          Test.equal 21.0 (Color.contrast_ratio black white),
+          Test.equal 1.0 (Color.contrast_ratio white white),
+          Test.equal 1.0 (Color.contrast_ratio clear white),
+          Test.is_true
+            "translucent fg composites over bg (~3.95)"
+            (Math.approx_eq 0.05 3.95 ratio_half),
+          Test.is_true "black/white meets AAA" (Color.meets_wcag Color.AAA black white),
+          Test.is_true
+            "half_black/white meets AALarge"
+            (Color.meets_wcag Color.AALarge half_black white),
+          Test.is_true
+            "half_black/white fails AA"
+            (not (Color.meets_wcag Color.AA half_black white)),
+          Test.equal white (Color.readable_text black),
+          Test.equal black (Color.readable_text white),
+          expect_ok_color "yellow" yellow_res (fun y -> Test.equal black (Color.readable_text y)),
+          expect_ok_color "navy" navy_res (fun n -> Test.equal white (Color.readable_text n)),
+        ]
+      | _ -> Test.is_true "setup failed" false
+    ),
+]
+
+codec_tests : List Test.Test
+let codec_tests = [
+  Test.test "Color.json encodes canonical hex and decodes valid hex strings" (fun () ->
+    match (Color.from_hex "#ff8000", Color.from_hex "#ff800080") with
+    | (Ok opaque_c, Ok semi_c) ->
+      let encoded_opaque = Result.map Json.stringify (Codec.encode_result Color.json opaque_c)
+      let encoded_semi = Result.map Json.stringify (Codec.encode_result Color.json semi_c)
+      Test.all [
+        Test.equal (Ok "\"#ff8000\"") encoded_opaque,
+        Test.equal (Ok "\"#ff800080\"") encoded_semi,
+        Test.equal (Ok opaque_c) (roundtrip_color_json opaque_c),
+        Test.equal (Ok semi_c) (roundtrip_color_json semi_c),
+        expect_ok_color "short_hex_expected" (Color.from_hex "#ff8800") (fun expected ->
+          Test.equal (Ok expected) (decode_color_json_str "\"#f80\"")
+        ),
+        Test.is_true "rejects invalid hex" (Result.is_err (decode_color_json_str "\"invalid\"")),
+        Test.is_true "rejects non-string JSON" (Result.is_err (decode_color_json_str "42")),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+]
+
+gen_byte : Gen.Gen Int
+let gen_byte = Gen.int 0 255
+
+gen_rgb_triple : Gen.Gen (Int, (Int, Int))
+let gen_rgb_triple = Gen.pair gen_byte (Gen.pair gen_byte gen_byte)
+
+gen_rgba_quad : Gen.Gen ((Int, Int), (Int, Int))
+let gen_rgba_quad = Gen.pair (Gen.pair gen_byte gen_byte) (Gen.pair gen_byte gen_byte)
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property "RGB8 and hex round-trip exactly" gen_rgb_triple (fun (r, (g, b)) ->
+    expect_ok_color "rgb8" (Color.from_rgb8 r g b) (fun c ->
+      Test.all [
+        Test.equal { r = r; g = g; b = b; a = 1.0 } (Color.to_rgb8 c),
+        Test.equal (Ok c) (Color.from_hex (Color.to_hex c)),
+        Test.equal (Ok c) (Color.parse_css (Color.to_css_rgb c)),
+      ]
+    )
+  ),
+  Test.property
+    "RGBA8 hex and JSON codec round-trip exactly"
+    gen_rgba_quad
+    (fun ((r, g), (b, a8)) ->
+      let alpha_val = Int.to_float a8 / 255.0
+      expect_ok_color "rgba8" (Color.from_rgba8 r g b alpha_val) (fun c ->
+        Test.all [
+          Test.equal (Ok c) (Color.from_hex (Color.to_hex_rgba c)),
+          Test.equal (Ok c) (roundtrip_color_json c),
+        ]
+      )
+    ),
+  Test.property
+    "HSL and HSV conversions round-trip within tolerance"
+    gen_rgb_triple
+    (fun (r, (g, b)) ->
+      expect_ok_color "rgb8" (Color.from_rgb8 r g b) (fun c ->
+        let hsl = Color.to_hsl c
+        let hsv = Color.to_hsv c
+        Test.all [
+          Test.is_true "hsl hue in [0, 360)" (hsl.h >= 0.0 && hsl.h < 360.0),
+          Test.is_true "hsv hue in [0, 360)" (hsv.h >= 0.0 && hsv.h < 360.0),
+          expect_ok_color "from_hsl" (Color.from_hsl hsl.h hsl.s hsl.l) (fun back_hsl ->
+            Test.is_true "hsl roundtrip" (color_approx_eq 1e-9 c back_hsl)
+          ),
+          expect_ok_color "from_hsv" (Color.from_hsv hsv.h hsv.s hsv.v) (fun back_hsv ->
+            Test.is_true "hsv roundtrip" (color_approx_eq 1e-9 c back_hsv)
+          ),
+          Test.is_true
+            "invert is an involution"
+            (color_approx_eq 1e-12 c (Color.invert (Color.invert c))),
+        ]
+      )
+    ),
+  Test.property
+    "WCAG contrast ratio is in [1, 21], symmetric for opaque colors, and readable_text meets AA"
+    (Gen.pair gen_rgb_triple gen_rgb_triple)
+    (fun ((r1, (g1, b1)), (r2, (g2, b2))) ->
+      match (Color.from_rgb8 r1 g1 b1, Color.from_rgb8 r2 g2 b2) with
+      | (Ok c1, Ok c2) ->
+        let ab = Color.contrast_ratio c1 c2
+        let ba = Color.contrast_ratio c2 c1
+        Test.all [
+          Test.is_true "ratio >= 1.0" (ab >= 1.0),
+          Test.is_true "ratio <= 21.0" (ab <= 21.0 + 1e-12),
+          Test.is_true "symmetric for opaque colors" (Math.approx_eq 1e-12 ab ba),
+          Test.is_true
+            "readable_text always meets AA"
+            (Color.meets_wcag Color.AA (Color.readable_text c1) c1),
+        ]
+      | _ -> Test.is_true "unexpected error" false
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "constructors and accessors" constructor_and_accessor_tests,
+  Test.group "hex and css" hex_and_css_tests,
+  Test.group "hsl and hsv" hsl_and_hsv_tests,
+  Test.group "transforms and wcag" transform_and_wcag_tests,
+  Test.group "json codec" codec_tests,
+  Test.group "properties" property_tests,
+]

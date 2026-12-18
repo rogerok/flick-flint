@@ -1,0 +1,904 @@
+/// Normalized sRGB + alpha colors with hex, RGB8, HSL, HSV, and CSS conversions,
+/// Porter-Duff alpha compositing, color manipulations, WCAG 2.1 contrast analysis,
+/// and a canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let coral = Color.from_hex "#ff6f61"
+/// let white = Color.from_rgb 1.0 1.0 1.0
+/// ```
+module Flint.Color exposing (
+  Color,
+  ColorError(..),
+  Hsl,
+  Hsv,
+  Rgb8,
+  WcagLevel(..),
+  adjust_hue,
+  alpha,
+  alpha_composite,
+  blue,
+  complement,
+  contrast_ratio,
+  darken,
+  desaturate,
+  from_hex,
+  from_hsl,
+  from_hsv,
+  from_rgb,
+  from_rgb8,
+  from_rgba,
+  from_rgba8,
+  grayscale,
+  green,
+  invert,
+  json,
+  lighten,
+  meets_wcag,
+  mix,
+  parse_css,
+  readable_text,
+  red,
+  relative_luminance,
+  saturate,
+  to_css_hsl,
+  to_css_rgb,
+  to_css_rgba,
+  to_hex,
+  to_hex_rgba,
+  to_hsl,
+  to_hsv,
+  to_rgb8,
+  with_alpha,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Internal.Math as Math
+
+/// A validated point in normalized sRGB color space with an alpha channel,
+/// where every channel (`r`, `g`, `b`, `a`) is finite and in `[0.0, 1.0]`.
+opaque type Color = Color Float Float Float Float
+
+/// Failure modes returned by `Color` constructors, parsers, and operations.
+type ColorError =
+  | InvalidHex String
+  | ChannelOutOfRange String Float
+  | InvalidAlpha Float
+  | NonFiniteChannel
+  | InvalidCssColor String
+  deriving Eq, Show
+
+/// WCAG 2.1 contrast conformance thresholds.
+type WcagLevel = AA | AALarge | AAA | AAALarge
+  deriving Eq, Show
+
+/// 8-bit sRGB channels (`0..255`) paired with a normalized alpha channel (`0.0..1.0`).
+type alias Rgb8 = { r : Int; g : Int; b : Int; a : Float }
+
+/// Hue-Saturation-Lightness representation (`h` in `[0.0, 360.0)`, `s`, `l`, `a` in `[0.0, 1.0]`).
+type alias Hsl = { h : Float; s : Float; l : Float; a : Float }
+
+/// Hue-Saturation-Value representation (`h` in `[0.0, 360.0)`, `s`, `v`, `a` in `[0.0, 1.0]`).
+type alias Hsv = { h : Float; s : Float; v : Float; a : Float }
+
+normalize_zero : Float -> Float
+let normalize_zero x = if x == 0.0 then 0.0 else x
+
+clamp_unit : Float -> Float
+let clamp_unit x = normalize_zero (Math.clamp_float 0.0 1.0 x)
+
+validate_unit : String -> Float -> Result ColorError Float
+let validate_unit name value =
+  if not (Float.is_finite value) then
+    Err NonFiniteChannel
+  else if value < 0.0 || value > 1.0 then
+    Err (ChannelOutOfRange name value)
+  else
+    Ok (normalize_zero value)
+
+validate_alpha : Float -> Result ColorError Float
+let validate_alpha value =
+  if not (Float.is_finite value) then
+    Err NonFiniteChannel
+  else if value < 0.0 || value > 1.0 then
+    Err (InvalidAlpha value)
+  else
+    Ok (normalize_zero value)
+
+validate_byte : String -> Int -> Result ColorError Float
+let validate_byte name value =
+  if value < 0 || value > 255 then
+    Err (ChannelOutOfRange name (Int.to_float value))
+  else
+    Ok (normalize_zero (Int.to_float value / 255.0))
+
+channel_to_byte : Float -> Int
+let channel_to_byte value =
+  let rounded = Int.truncate (Float.round (clamp_unit value * 255.0))
+  Int.max 0 (Int.min 255 rounded)
+
+to_hex_or_rgba : Color -> String
+let to_hex_or_rgba color = if alpha color == 1.0 then to_hex color else to_hex_rgba color
+
+instance Eq Color =
+  let eq (Color r1 g1 b1 a1) (Color r2 g2 b2 a2) = r1 == r2 && g1 == g2 && b1 == b2 && a1 == a2
+
+instance Hash Color =
+  let hash (Color r g b a) = (((hash r * 31 + hash g) * 31 + hash b) * 31) + hash a
+
+instance Show Color =
+  let show (Color r g b a) =
+    "Color("
+      ++ Float.to_string r
+      ++ ", "
+      ++ Float.to_string g
+      ++ ", "
+      ++ Float.to_string b
+      ++ ", "
+      ++ Float.to_string a
+      ++ ")"
+
+instance Display Color =
+  let display color = to_hex_or_rgba color
+
+/// Constructs an opaque `Color` from normalized sRGB channels in `[0.0, 1.0]`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let red = Color.from_rgb 1.0 0.0 0.0
+/// ```
+from_rgb : Float -> Float -> Float -> Result ColorError Color
+let from_rgb r g b = from_rgba r g b 1.0
+
+/// Constructs a `Color` from normalized sRGB and alpha channels in `[0.0, 1.0]`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let translucent_blue = Color.from_rgba 0.0 0.0 1.0 0.5
+/// ```
+from_rgba : Float -> Float -> Float -> Float -> Result ColorError Color
+let from_rgba r g b a =
+  match (validate_unit "r" r, validate_unit "g" g, validate_unit "b" b, validate_alpha a) with
+  | (Ok rv, Ok gv, Ok bv, Ok av) -> Ok (Color rv gv bv av)
+  | (Err err, _, _, _) -> Err err
+  | (_, Err err, _, _) -> Err err
+  | (_, _, Err err, _) -> Err err
+  | (_, _, _, Err err) -> Err err
+
+/// Constructs an opaque `Color` from 8-bit sRGB channels in `0..255`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let orange = Color.from_rgb8 255 128 0
+/// ```
+from_rgb8 : Int -> Int -> Int -> Result ColorError Color
+let from_rgb8 r g b = from_rgba8 r g b 1.0
+
+/// Constructs a `Color` from 8-bit sRGB channels in `0..255` and normalized
+/// alpha in `[0.0, 1.0]`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let semi_orange = Color.from_rgba8 255 128 0 0.5
+/// ```
+from_rgba8 : Int -> Int -> Int -> Float -> Result ColorError Color
+let from_rgba8 r g b a =
+  match (validate_byte "r" r, validate_byte "g" g, validate_byte "b" b, validate_alpha a) with
+  | (Ok rv, Ok gv, Ok bv, Ok av) -> Ok (Color rv gv bv av)
+  | (Err err, _, _, _) -> Err err
+  | (_, Err err, _, _) -> Err err
+  | (_, _, Err err, _) -> Err err
+  | (_, _, _, Err err) -> Err err
+
+hex_nibble_at : Int -> String -> Option Int
+let hex_nibble_at index text =
+  match String.char_at index text with
+  | Some ch -> Ascii.hex_digit_value ch
+  | None -> None
+
+hex_pair_at : Int -> String -> Option Int
+let hex_pair_at index text =
+  match (hex_nibble_at index text, hex_nibble_at (index + 1) text) with
+  | (Some hi, Some lo) -> Some (hi * 16 + lo)
+  | _ -> None
+
+parse_hex_short : String -> String -> Result ColorError Color
+let parse_hex_short raw digits =
+  let has_alpha = String.length digits == 4
+  let r_opt = hex_nibble_at 0 digits
+  let g_opt = hex_nibble_at 1 digits
+  let b_opt = hex_nibble_at 2 digits
+  let a_opt = if has_alpha then hex_nibble_at 3 digits else Some 15
+  match (r_opt, g_opt, b_opt, a_opt) with
+  | (Some r, Some g, Some b, Some a) ->
+    Ok
+      (Color
+        (Int.to_float (r * 17) / 255.0)
+        (Int.to_float (g * 17) / 255.0)
+        (Int.to_float (b * 17) / 255.0)
+        (Int.to_float (a * 17) / 255.0))
+  | _ -> Err (InvalidHex raw)
+
+parse_hex_long : String -> String -> Result ColorError Color
+let parse_hex_long raw digits =
+  let has_alpha = String.length digits == 8
+  let r_opt = hex_pair_at 0 digits
+  let g_opt = hex_pair_at 2 digits
+  let b_opt = hex_pair_at 4 digits
+  let a_opt = if has_alpha then hex_pair_at 6 digits else Some 255
+  match (r_opt, g_opt, b_opt, a_opt) with
+  | (Some r, Some g, Some b, Some a) ->
+    Ok
+      (Color
+        (Int.to_float r / 255.0)
+        (Int.to_float g / 255.0)
+        (Int.to_float b / 255.0)
+        (Int.to_float a / 255.0))
+  | _ -> Err (InvalidHex raw)
+
+/// Parses a `#`-prefixed hexadecimal color in `#RGB`, `#RGBA`, `#RRGGBB`, or
+/// `#RRGGBBAA` notation (case-insensitive).
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let a = Color.from_hex "#f80"
+/// let b = Color.from_hex "#ff880080"
+/// ```
+from_hex : String -> Result ColorError Color
+let from_hex raw =
+  if not (String.starts_with "#" raw) then
+    Err (InvalidHex raw)
+  else
+    let digits = String.slice 1 (String.length raw) raw
+    let len = String.length digits
+    if len == 3 || len == 4 then
+      parse_hex_short raw digits
+    else if len == 6 || len == 8 then
+      parse_hex_long raw digits
+    else
+      Err (InvalidHex raw)
+
+hue_sector : Float -> Float -> Float -> (Float, Float, Float)
+let hue_sector hp c x =
+  if hp < 1.0 then
+    (c, x, 0.0)
+  else if hp < 2.0 then
+    (x, c, 0.0)
+  else if hp < 3.0 then
+    (0.0, c, x)
+  else if hp < 4.0 then
+    (0.0, x, c)
+  else if hp < 5.0 then
+    (x, 0.0, c)
+  else
+    (c, 0.0, x)
+
+hsl_to_color : Float -> Float -> Float -> Float -> Color
+let hsl_to_color h s l a =
+  let hue = Math.mod_pos 360.0 h
+  let chroma = (1.0 - Float.abs (2.0 * l - 1.0)) * s
+  let hp = hue / 60.0
+  let x = chroma * (1.0 - Float.abs (Math.mod_pos 2.0 hp - 1.0))
+  let m = l - chroma / 2.0
+  let (r1, g1, b1) = hue_sector hp chroma x
+  Color (clamp_unit (r1 + m)) (clamp_unit (g1 + m)) (clamp_unit (b1 + m)) (clamp_unit a)
+
+hsv_to_color : Float -> Float -> Float -> Float -> Color
+let hsv_to_color h s v a =
+  let hue = Math.mod_pos 360.0 h
+  let chroma = v * s
+  let hp = hue / 60.0
+  let x = chroma * (1.0 - Float.abs (Math.mod_pos 2.0 hp - 1.0))
+  let m = v - chroma
+  let (r1, g1, b1) = hue_sector hp chroma x
+  Color (clamp_unit (r1 + m)) (clamp_unit (g1 + m)) (clamp_unit (b1 + m)) (clamp_unit a)
+
+/// Constructs an opaque `Color` from HSL coordinates (`h` in degrees, wrapped
+/// into `[0.0, 360.0)`, and `s`, `l` in `[0.0, 1.0]`).
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let green = Color.from_hsl 120.0 1.0 0.5
+/// ```
+from_hsl : Float -> Float -> Float -> Result ColorError Color
+let from_hsl h s l =
+  if not (Float.is_finite h) then
+    Err NonFiniteChannel
+  else
+    match (validate_unit "s" s, validate_unit "l" l) with
+    | (Ok sv, Ok lv) -> Ok (hsl_to_color h sv lv 1.0)
+    | (Err err, _) -> Err err
+    | (_, Err err) -> Err err
+
+/// Constructs an opaque `Color` from HSV coordinates (`h` in degrees, wrapped
+/// into `[0.0, 360.0)`, and `s`, `v` in `[0.0, 1.0]`).
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let cyan = Color.from_hsv 180.0 1.0 1.0
+/// ```
+from_hsv : Float -> Float -> Float -> Result ColorError Color
+let from_hsv h s v =
+  if not (Float.is_finite h) then
+    Err NonFiniteChannel
+  else
+    match (validate_unit "s" s, validate_unit "v" v) with
+    | (Ok sv, Ok vv) -> Ok (hsv_to_color h sv vv 1.0)
+    | (Err err, _) -> Err err
+    | (_, Err err) -> Err err
+
+scan_digits : String -> Int -> Int
+let scan_digits text start =
+  let len = String.length text
+  let mut i = start
+  while i < len && Ascii.is_digit (String.slice i (i + 1) text) do { i = i + 1 }
+  i
+
+scan_exponent : String -> Int -> Option Int
+let scan_exponent text idx =
+  let len = String.length text
+  if idx >= len then
+    Some idx
+  else
+    let ch = String.slice idx (idx + 1) text
+    if ch != "e" && ch != "E" then
+      Some idx
+    else
+      let after_e = idx + 1
+      let sign = String.slice after_e (after_e + 1) text
+      let digits_start = if sign == "+" || sign == "-" then after_e + 1 else after_e
+      let digits_end = scan_digits text digits_start
+      if digits_end > digits_start then Some digits_end else None
+
+is_valid_css_number : String -> Bool
+let is_valid_css_number text =
+  let len = String.length text
+  if len == 0 then
+    false
+  else
+    let first = String.slice 0 1 text
+    let start = if first == "+" || first == "-" then 1 else 0
+    let int_end = scan_digits text start
+    let has_int = int_end > start
+    let after_frac =
+      if int_end < len && String.slice int_end (int_end + 1) text == "." then
+        let frac_end = scan_digits text (int_end + 1)
+        if frac_end > int_end + 1 then Some frac_end else None
+      else if has_int then
+        Some int_end
+      else
+        None
+    match after_frac with
+    | None -> false
+    | Some idx -> scan_exponent text idx == Some len
+
+normalize_leading_dot : String -> String
+let normalize_leading_dot text =
+  if String.starts_with "." text then
+    "0" ++ text
+  else if String.starts_with "+." text then
+    "+0." ++ String.slice 2 (String.length text) text
+  else if String.starts_with "-." text then
+    "-0." ++ String.slice 2 (String.length text) text
+  else
+    text
+
+parse_css_number : String -> Option Float
+let parse_css_number text =
+  if not (is_valid_css_number text) then
+    None
+  else
+    match Float.parse (normalize_leading_dot text) with
+    | Some n -> if Float.is_finite n then Some n else None
+    | None -> None
+
+split_ascii_tokens : String -> List String
+let split_ascii_tokens text =
+  let len = String.length text
+  let mut i = 0
+  let mut tokens = []
+  while i < len do {
+    while i < len && Ascii.is_whitespace (String.slice i (i + 1) text) do { i = i + 1 }
+    let start = i
+    while i < len && not (Ascii.is_whitespace (String.slice i (i + 1) text)) do { i = i + 1 }
+    if i > start then tokens = tokens ++ [String.slice start i text]
+  }
+  tokens
+
+split_css_args : String -> Option (String, String, String, Option String)
+let split_css_args inner =
+  if String.contains "," inner then
+    if String.contains "/" inner then
+      None
+    else
+      let parts = List.map String.trim (String.split "," inner)
+      if List.any String.is_empty parts then
+        None
+      else
+        match parts with
+        | [a, b, c] -> Some (a, b, c, None)
+        | [a, b, c, d] -> Some (a, b, c, Some d)
+        | _ -> None
+  else
+    match String.split "/" inner with
+    | [ch_part] ->
+      match split_ascii_tokens ch_part with
+      | [a, b, c] -> Some (a, b, c, None)
+      | _ -> None
+    | [ch_part, alpha_part] ->
+      match (split_ascii_tokens ch_part, split_ascii_tokens alpha_part) with
+      | ([a, b, c], [d]) -> Some (a, b, c, Some d)
+      | _ -> None
+    | _ -> None
+
+parse_css_alpha : String -> Option String -> Result ColorError Float
+let parse_css_alpha raw opt_tok =
+  match opt_tok with
+  | None -> Ok 1.0
+  | Some tok ->
+    if String.ends_with "%" tok then
+      let num_str = String.slice 0 (String.length tok - 1) tok
+      match parse_css_number num_str with
+      | Some p -> validate_alpha (p / 100.0)
+      | None -> Err (InvalidCssColor raw)
+    else
+      match parse_css_number tok with
+      | Some a -> validate_alpha a
+      | None -> Err (InvalidCssColor raw)
+
+parse_css_rgb_channel : String -> String -> String -> Result ColorError Float
+let parse_css_rgb_channel raw name tok =
+  if String.ends_with "%" tok then
+    let num_str = String.slice 0 (String.length tok - 1) tok
+    match parse_css_number num_str with
+    | Some p -> validate_unit name (p / 100.0)
+    | None -> Err (InvalidCssColor raw)
+  else
+    match parse_css_number tok with
+    | Some v ->
+      if v < 0.0 || v > 255.0 then
+        Err (ChannelOutOfRange name v)
+      else
+        Ok (normalize_zero (v / 255.0))
+    | None -> Err (InvalidCssColor raw)
+
+parse_css_percent : String -> String -> String -> Result ColorError Float
+let parse_css_percent raw name tok =
+  if not (String.ends_with "%" tok) then
+    Err (InvalidCssColor raw)
+  else
+    let num_str = String.slice 0 (String.length tok - 1) tok
+    match parse_css_number num_str with
+    | Some p -> validate_unit name (p / 100.0)
+    | None -> Err (InvalidCssColor raw)
+
+parse_css_hue : String -> String -> Result ColorError Float
+let parse_css_hue raw tok =
+  let lower = String.to_lower tok
+  let (num_str, scale) =
+    if String.ends_with "turn" lower then
+      (String.slice 0 (String.length lower - 4) lower, 360.0)
+    else if String.ends_with "grad" lower then
+      (String.slice 0 (String.length lower - 4) lower, 0.9)
+    else if String.ends_with "deg" lower then
+      (String.slice 0 (String.length lower - 3) lower, 1.0)
+    else if String.ends_with "rad" lower then
+      (String.slice 0 (String.length lower - 3) lower, 180.0 / Float.pi)
+    else
+      (lower, 1.0)
+  match parse_css_number num_str with
+  | Some v ->
+    let deg = v * scale
+    if Float.is_finite deg then Ok deg else Err NonFiniteChannel
+  | None -> Err (InvalidCssColor raw)
+
+parse_css_rgb_args : String -> String -> Result ColorError Color
+let parse_css_rgb_args raw inner =
+  let Some (rs, gs, bs, as_opt) = split_css_args inner else Err (InvalidCssColor raw)
+  let r_res = parse_css_rgb_channel raw "r" rs
+  let g_res = parse_css_rgb_channel raw "g" gs
+  let b_res = parse_css_rgb_channel raw "b" bs
+  let a_res = parse_css_alpha raw as_opt
+  match (r_res, g_res, b_res, a_res) with
+  | (Ok rv, Ok gv, Ok bv, Ok av) -> Ok (Color rv gv bv av)
+  | (Err err, _, _, _) -> Err err
+  | (_, Err err, _, _) -> Err err
+  | (_, _, Err err, _) -> Err err
+  | (_, _, _, Err err) -> Err err
+
+parse_css_hsl_args : String -> String -> Result ColorError Color
+let parse_css_hsl_args raw inner =
+  let Some (hs, ss, ls, as_opt) = split_css_args inner else Err (InvalidCssColor raw)
+  let h_res = parse_css_hue raw hs
+  let s_res = parse_css_percent raw "s" ss
+  let l_res = parse_css_percent raw "l" ls
+  let a_res = parse_css_alpha raw as_opt
+  match (h_res, s_res, l_res, a_res) with
+  | (Ok hv, Ok sv, Ok lv, Ok av) -> Ok (hsl_to_color hv sv lv av)
+  | (Err err, _, _, _) -> Err err
+  | (_, Err err, _, _) -> Err err
+  | (_, _, Err err, _) -> Err err
+  | (_, _, _, Err err) -> Err err
+
+/// Parses a CSS color string in hex (`#RGB`, `#RGBA`, `#RRGGBB`, `#RRGGBBAA`),
+/// `rgb(...)`, `rgba(...)`, `hsl(...)`, or `hsla(...)` notation (supporting both
+/// comma-separated and CSS Color 4 space/`/`-separated arguments).
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let a = Color.parse_css "#ff8000"
+/// let b = Color.parse_css "rgba(255, 128, 0, 0.5)"
+/// let c = Color.parse_css "hsl(120, 100%, 50%)"
+/// ```
+parse_css : String -> Result ColorError Color
+let parse_css raw =
+  let trimmed = String.trim raw
+  if String.starts_with "#" trimmed then
+    from_hex trimmed
+  else if not (String.ends_with ")" trimmed) then
+    Err (InvalidCssColor raw)
+  else
+    let Some open_idx = String.index_of "(" trimmed else Err (InvalidCssColor raw)
+    let fn_name = String.to_lower (String.slice 0 open_idx trimmed)
+    let inner = String.trim (String.slice (open_idx + 1) (String.length trimmed - 1) trimmed)
+    if String.contains "(" inner || String.contains ")" inner then
+      Err (InvalidCssColor raw)
+    else if fn_name == "rgb" || fn_name == "rgba" then
+      parse_css_rgb_args raw inner
+    else if fn_name == "hsl" || fn_name == "hsla" then
+      parse_css_hsl_args raw inner
+    else
+      Err (InvalidCssColor raw)
+
+/// Returns the normalized red channel in `[0.0, 1.0]`.
+red : Color -> Float
+let red (Color r _ _ _) = r
+
+/// Returns the normalized green channel in `[0.0, 1.0]`.
+green : Color -> Float
+let green (Color _ g _ _) = g
+
+/// Returns the normalized blue channel in `[0.0, 1.0]`.
+blue : Color -> Float
+let blue (Color _ _ b _) = b
+
+/// Returns the normalized alpha channel in `[0.0, 1.0]`.
+alpha : Color -> Float
+let alpha (Color _ _ _ a) = a
+
+/// Converts a `Color` to 8-bit integer RGB channels (`0..255`) with its original
+/// normalized alpha channel.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let rgb8 = Result.map Color.to_rgb8 (Color.from_hex "#ff8000")
+/// ```
+to_rgb8 : Color -> Rgb8
+let to_rgb8 (Color r g b a) = {
+  r = channel_to_byte r
+  g = channel_to_byte g
+  b = channel_to_byte b
+  a = a
+}
+
+compute_hue : Float -> Float -> Float -> Float -> Float
+let compute_hue r g b delta =
+  if delta == 0.0 then
+    0.0
+  else
+    let max_c = Float.max r (Float.max g b)
+    let raw =
+      if max_c == r then
+        60.0 * Math.mod_pos 6.0 ((g - b) / delta)
+      else if max_c == g then
+        60.0 * ((b - r) / delta + 2.0)
+      else
+        60.0 * ((r - g) / delta + 4.0)
+    normalize_zero (Math.mod_pos 360.0 raw)
+
+/// Converts a `Color` to HSL coordinates (`h` in `[0.0, 360.0)`, `s`, `l`, `a` in `[0.0, 1.0]`).
+to_hsl : Color -> Hsl
+let to_hsl (Color r g b a) =
+  let max_c = Float.max r (Float.max g b)
+  let min_c = Float.min r (Float.min g b)
+  let delta = max_c - min_c
+  let l = clamp_unit ((max_c + min_c) / 2.0)
+  let denom = 1.0 - Float.abs (2.0 * l - 1.0)
+  let s = if delta == 0.0 || denom == 0.0 then 0.0 else clamp_unit (delta / denom)
+  let h = compute_hue r g b delta
+  { h = h; s = s; l = l; a = a }
+
+/// Converts a `Color` to HSV coordinates (`h` in `[0.0, 360.0)`, `s`, `v`, `a` in `[0.0, 1.0]`).
+to_hsv : Color -> Hsv
+let to_hsv (Color r g b a) =
+  let max_c = Float.max r (Float.max g b)
+  let min_c = Float.min r (Float.min g b)
+  let delta = max_c - min_c
+  let v = clamp_unit max_c
+  let s = if max_c == 0.0 then 0.0 else clamp_unit (delta / max_c)
+  let h = compute_hue r g b delta
+  { h = h; s = s; v = v; a = a }
+
+/// Formats a `Color` as lowercase `#rrggbb` (ignoring alpha).
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let hex = Result.map Color.to_hex (Color.from_rgb8 255 128 0) // Ok "#ff8000"
+/// ```
+to_hex : Color -> String
+let to_hex (Color r g b _) =
+  "#"
+    ++ Ascii.to_hex_byte (channel_to_byte r)
+    ++ Ascii.to_hex_byte (channel_to_byte g)
+    ++ Ascii.to_hex_byte (channel_to_byte b)
+
+/// Formats a `Color` as lowercase `#rrggbbaa` (including the 8-bit alpha channel).
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let hex = Result.map Color.to_hex_rgba (Color.from_rgba8 255 128 0 0.5) // Ok "#ff800080"
+/// ```
+to_hex_rgba : Color -> String
+let to_hex_rgba color = to_hex color ++ Ascii.to_hex_byte (channel_to_byte (alpha color))
+
+strip_trailing_zeros : String -> String
+let strip_trailing_zeros digits =
+  let mut end = String.length digits
+  while end > 0 && String.slice (end - 1) end digits == "0" do { end = end - 1 }
+  String.slice 0 end digits
+
+format_alpha : Float -> String
+let format_alpha value =
+  let scaled = Int.max 0 (Int.min 10000 (Int.truncate (Float.round (clamp_unit value * 10000.0))))
+  if scaled == 0 then
+    "0"
+  else if scaled == 10000 then
+    "1"
+  else
+    let frac = strip_trailing_zeros (Ascii.pad_zero_left 4 (Int.to_string scaled))
+    "0." ++ frac
+
+/// Formats a `Color` as CSS `rgb(r, g, b)`.
+to_css_rgb : Color -> String
+let to_css_rgb color =
+  let rgb = to_rgb8 color
+  "rgb(" ++ Int.to_string rgb.r ++ ", " ++ Int.to_string rgb.g ++ ", " ++ Int.to_string rgb.b ++ ")"
+
+/// Formats a `Color` as CSS `rgba(r, g, b, a)`.
+to_css_rgba : Color -> String
+let to_css_rgba color =
+  let rgb = to_rgb8 color
+  "rgba("
+    ++ Int.to_string rgb.r
+    ++ ", "
+    ++ Int.to_string rgb.g
+    ++ ", "
+    ++ Int.to_string rgb.b
+    ++ ", "
+    ++ format_alpha rgb.a
+    ++ ")"
+
+/// Formats a `Color` as CSS `hsl(h, s%, l%)` when opaque or
+/// `hsla(h, s%, l%, a)` when translucent.
+to_css_hsl : Color -> String
+let to_css_hsl color =
+  let hsl = to_hsl color
+  let h_deg = Int.truncate (Float.round hsl.h) % 360
+  let s_pct = Int.max 0 (Int.min 100 (Int.truncate (Float.round (hsl.s * 100.0))))
+  let l_pct = Int.max 0 (Int.min 100 (Int.truncate (Float.round (hsl.l * 100.0))))
+  let body =
+    Int.to_string h_deg ++ ", " ++ Int.to_string s_pct ++ "%, " ++ Int.to_string l_pct ++ "%"
+  if hsl.a == 1.0 then
+    "hsl(" ++ body ++ ")"
+  else
+    "hsla(" ++ body ++ ", " ++ format_alpha hsl.a ++ ")"
+
+/// Returns a copy of `color` with its alpha channel replaced by `a` in `[0.0, 1.0]`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let faded = Color.from_hex "#ff0000" |> Result.bind (Color.with_alpha 0.5)
+/// ```
+with_alpha : Float -> Color -> Result ColorError Color
+let with_alpha a (Color r g b _) =
+  match validate_alpha a with
+  | Ok av -> Ok (Color r g b av)
+  | Err err -> Err err
+
+/// Linearly interpolates between `first` (`t = 0.0`) and `second` (`t = 1.0`)
+/// across all four channels, validating `t` in `[0.0, 1.0]` and finiteness.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let mid =
+///   match (Color.from_rgb 0.0 0.0 0.0, Color.from_rgb 1.0 1.0 1.0) with
+///   | (Ok black, Ok white) -> Color.mix 0.5 black white
+///   | _ -> Err Color.NonFiniteChannel
+/// ```
+mix : Float -> Color -> Color -> Result ColorError Color
+let mix t first second =
+  match validate_unit "t" t with
+  | Err err -> Err err
+  | Ok ratio ->
+    if ratio == 0.0 then
+      Ok first
+    else if ratio == 1.0 then
+      Ok second
+    else
+      let Color r1 g1 b1 a1 = first
+      let Color r2 g2 b2 a2 = second
+      let inv = 1.0 - ratio
+      Ok
+        (Color
+          (clamp_unit (inv * r1 + ratio * r2))
+          (clamp_unit (inv * g1 + ratio * g2))
+          (clamp_unit (inv * b1 + ratio * b2))
+          (clamp_unit (inv * a1 + ratio * a2)))
+
+/// Composites foreground `fg` over background `bg` using Porter-Duff `source-over`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let layered =
+///   match (Color.from_rgba 0.0 0.0 0.0 0.5, Color.from_rgb 1.0 1.0 1.0) with
+///   | (Ok fg, Ok bg) -> Ok (Color.alpha_composite fg bg)
+///   | _ -> Err Color.NonFiniteChannel
+/// ```
+alpha_composite : Color -> Color -> Color
+let alpha_composite (Color fr fg_g fb fa) (Color br bg_g bb ba) =
+  let inv_fa = 1.0 - fa
+  let out_a = fa + ba * inv_fa
+  if out_a == 0.0 then
+    Color 0.0 0.0 0.0 0.0
+  else
+    let out_r = (fr * fa + br * ba * inv_fa) / out_a
+    let out_g = (fg_g * fa + bg_g * ba * inv_fa) / out_a
+    let out_b = (fb * fa + bb * ba * inv_fa) / out_a
+    Color (clamp_unit out_r) (clamp_unit out_g) (clamp_unit out_b) (clamp_unit out_a)
+
+/// Increases HSL lightness by `amount`, clamping to `[0.0, 1.0]` and preserving alpha.
+/// Non-finite adjustments leave the color unchanged.
+lighten : Float -> Color -> Color
+let lighten amount color =
+  if not (Float.is_finite amount) then
+    color
+  else
+    let hsl = to_hsl color
+    hsl_to_color hsl.h hsl.s (clamp_unit (hsl.l + amount)) hsl.a
+
+/// Decreases HSL lightness by `amount`, clamping to `[0.0, 1.0]` and preserving alpha.
+/// Non-finite adjustments leave the color unchanged.
+darken : Float -> Color -> Color
+let darken amount color = if Float.is_finite amount then lighten (-amount) color else color
+
+/// Increases HSL saturation by `amount`, clamping to `[0.0, 1.0]` and preserving alpha.
+/// Non-finite adjustments leave the color unchanged.
+saturate : Float -> Color -> Color
+let saturate amount color =
+  if not (Float.is_finite amount) then
+    color
+  else
+    let hsl = to_hsl color
+    hsl_to_color hsl.h (clamp_unit (hsl.s + amount)) hsl.l hsl.a
+
+/// Decreases HSL saturation by `amount`, clamping to `[0.0, 1.0]` and preserving alpha.
+/// Non-finite adjustments leave the color unchanged.
+desaturate : Float -> Color -> Color
+let desaturate amount color = if Float.is_finite amount then saturate (-amount) color else color
+
+/// Rotates HSL hue by `degrees`, wrapping into `[0.0, 360.0)` and preserving alpha.
+/// Non-finite rotations leave the color unchanged.
+adjust_hue : Float -> Color -> Color
+let adjust_hue degrees color =
+  if not (Float.is_finite degrees) then
+    color
+  else
+    let hsl = to_hsl color
+    hsl_to_color (Math.mod_pos 360.0 (hsl.h + degrees)) hsl.s hsl.l hsl.a
+
+/// Returns the complementary color rotated 180 degrees around the HSL hue wheel.
+complement : Color -> Color
+let complement color = adjust_hue 180.0 color
+
+/// Inverts the red, green, and blue channels (`1.0 - c`) while preserving alpha.
+invert : Color -> Color
+let invert (Color r g b a) =
+  Color (clamp_unit (1.0 - r)) (clamp_unit (1.0 - g)) (clamp_unit (1.0 - b)) a
+
+/// Converts a color to grayscale using ITU-R BT.709 luminance weights
+/// (`0.2126 * r + 0.7152 * g + 0.0722 * b`) while preserving alpha.
+grayscale : Color -> Color
+let grayscale (Color r g b a) =
+  let y = clamp_unit (0.2126 * r + 0.7152 * g + 0.0722 * b)
+  Color y y y a
+
+linearize_srgb : Float -> Float
+let linearize_srgb c = if c <= 0.04045 then c / 12.92 else ((c + 0.055) / 1.055) ** 2.4
+
+/// Computes the WCAG 2.1 relative luminance in `[0.0, 1.0]` using the sRGB
+/// linearization threshold `0.04045`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let lum = Result.map Color.relative_luminance (Color.from_hex "#ffffff") // Ok 1.0
+/// ```
+relative_luminance : Color -> Float
+let relative_luminance (Color r g b _) =
+  0.2126 * linearize_srgb r + 0.7152 * linearize_srgb g + 0.0722 * linearize_srgb b
+
+/// Computes the WCAG 2.1 contrast ratio in `[1.0, 21.0]` between foreground `fg`
+/// and background `bg`, compositing translucent `fg` over `bg` first.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let ratio =
+///   match (Color.from_hex "#000000", Color.from_hex "#ffffff") with
+///   | (Ok fg, Ok bg) -> Color.contrast_ratio fg bg // 21.0
+///   | _ -> 0.0
+/// ```
+contrast_ratio : Color -> Color -> Float
+let contrast_ratio fg bg =
+  let effective_fg = if alpha fg < 1.0 then alpha_composite fg bg else fg
+  let l1 = relative_luminance effective_fg
+  let l2 = relative_luminance bg
+  let lighter = Float.max l1 l2
+  let darker = Float.min l1 l2
+  (lighter + 0.05) / (darker + 0.05)
+
+wcag_threshold : WcagLevel -> Float
+let wcag_threshold level =
+  match level with
+  | AA -> 4.5
+  | AALarge -> 3.0
+  | AAA -> 7.0
+  | AAALarge -> 4.5
+
+/// Returns `true` when `fg` over `bg` satisfies the requested WCAG 2.1 level
+/// (`AA`: 4.5, `AALarge`: 3.0, `AAA`: 7.0, `AAALarge`: 4.5).
+meets_wcag : WcagLevel -> Color -> Color -> Bool
+let meets_wcag level fg bg = contrast_ratio fg bg >= wcag_threshold level
+
+/// Picks either opaque black (`#000000`) or opaque white (`#ffffff`),
+/// whichever yields the higher WCAG 2.1 contrast ratio against `bg`.
+///
+/// ```flick
+/// import Flint.Color as Color
+///
+/// let on_navy = Result.map Color.readable_text (Color.from_hex "#000080")
+/// ```
+readable_text : Color -> Color
+let readable_text bg =
+  let black = Color 0.0 0.0 0.0 1.0
+  let white = Color 1.0 1.0 1.0 1.0
+  if contrast_ratio black bg >= contrast_ratio white bg then black else white
+
+/// JSON codec encoding a `Color` as canonical hex (`#rrggbb` when opaque,
+/// `#rrggbbaa` otherwise) and decoding with `from_hex`.
+json : PureCodec Json Color
+let json =
+  Codec.transform_result
+    (fun text ->
+      match from_hex text with
+      | Ok color -> Ok color
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    to_hex_or_rgba
+    String.json

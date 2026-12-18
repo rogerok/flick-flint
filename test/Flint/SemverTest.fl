@@ -1,0 +1,449 @@
+module Flint.SemverTest exposing (tests)
+
+import Codec
+import Flint.Semver as Semver
+import Gen
+import Json
+import Test
+
+expect_ok_semver :
+  String ->
+  Result Semver.SemverError Semver.Semver ->
+  (Semver.Semver -> Test.Assertion) ->
+  Test.Assertion
+let expect_ok_semver label res check =
+  match res with
+  | Ok ver -> check ver
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+expect_ok_range :
+  String ->
+  Result Semver.SemverError Semver.VersionRange ->
+  (Semver.VersionRange -> Test.Assertion) ->
+  Test.Assertion
+let expect_ok_range label res check =
+  match res with
+  | Ok range -> check range
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+check_satisfies : String -> String -> Bool -> Test.Assertion
+let check_satisfies range_str ver_str expected =
+  match (Semver.parse_range range_str, Semver.parse ver_str) with
+  | (Ok range, Ok ver) -> Test.equal expected (Semver.satisfies range ver)
+  | (Err err, _) -> Test.is_true ("bad range " ++ range_str ++ ": " ++ show err) false
+  | (_, Err err) -> Test.is_true ("bad version " ++ ver_str ++ ": " ++ show err) false
+
+roundtrip_semver_json : Semver.Semver -> Result SchemaError Semver.Semver
+let roundtrip_semver_json ver =
+  Codec.encode_result Semver.json ver
+  |> Result.bind (fun encoded ->
+    Json.parse (Json.stringify encoded) |> Result.bind (Codec.decode_result Semver.json)
+  )
+
+roundtrip_range_json : Semver.VersionRange -> Result SchemaError Semver.VersionRange
+let roundtrip_range_json range =
+  Codec.encode_result Semver.range_json range
+  |> Result.bind (fun encoded ->
+    Json.parse (Json.stringify encoded) |> Result.bind (Codec.decode_result Semver.range_json)
+  )
+
+parsing_and_construction_tests : List Test.Test
+let parsing_and_construction_tests = [
+  Test.test "make validates non-negative components" (fun () ->
+    Test.all [
+      expect_ok_semver "make 1.2.3" (Semver.make 1 2 3) (fun v ->
+        Test.all [
+          Test.equal 1 (Semver.major v),
+          Test.equal 2 (Semver.minor v),
+          Test.equal 3 (Semver.patch v),
+          Test.equal [] (Semver.prerelease v),
+          Test.equal [] (Semver.build v),
+          Test.equal false (Semver.is_prerelease v),
+          Test.equal "1.2.3" (Semver.to_string v),
+          Test.equal "1.2.3" (display v),
+          Test.equal "1.2.3" (show v),
+        ]
+      ),
+      Test.equal (Err (Semver.NegativeComponent "major" (-1))) (Semver.make (-1) 0 0),
+      Test.equal (Err (Semver.NegativeComponent "minor" (-2))) (Semver.make 0 (-2) 0),
+      Test.equal (Err (Semver.NegativeComponent "patch" (-3))) (Semver.make 0 0 (-3)),
+    ]
+  ),
+  Test.test "parse accepts valid SemVer 2.0.0 strings including prerelease and build" (fun () ->
+    Test.all [
+      expect_ok_semver "zero" (Semver.parse "0.0.0") (fun v ->
+        Test.equal "0.0.0" (Semver.to_string v)
+      ),
+      expect_ok_semver "full" (Semver.parse "1.2.3-alpha.1.0a.--+20130313144700.001") (fun v ->
+        Test.all [
+          Test.equal 1 (Semver.major v),
+          Test.equal 2 (Semver.minor v),
+          Test.equal 3 (Semver.patch v),
+          Test.equal
+            [
+              Semver.Alphanumeric "alpha",
+              Semver.Numeric 1,
+              Semver.Alphanumeric "0a",
+              Semver.Alphanumeric "--",
+            ]
+            (Semver.prerelease v),
+          Test.equal ["20130313144700", "001"] (Semver.build v),
+          Test.equal true (Semver.is_prerelease v),
+          Test.equal "1.2.3-alpha.1.0a.--+20130313144700.001" (Semver.to_string v),
+        ]
+      ),
+      expect_ok_semver "hyphen_in_build_only" (Semver.parse "1.2.3+build-1-sha") (fun v ->
+        Test.all [
+          Test.equal [] (Semver.prerelease v),
+          Test.equal ["build-1-sha"] (Semver.build v),
+          Test.equal false (Semver.is_prerelease v),
+        ]
+      ),
+      expect_ok_semver
+        "spec_example"
+        (Semver.parse "1.0.0-x-y-z.--+21AF26D3----117B344092BD")
+        (fun v -> Test.equal "1.0.0-x-y-z.--+21AF26D3----117B344092BD" (Semver.to_string v)),
+    ]
+  ),
+  Test.test "parse strictly rejects invalid SemVer 2.0.0 strings" (fun () ->
+    Test.all [
+      Test.equal (Err (Semver.InvalidVersion "")) (Semver.parse ""),
+      Test.equal (Err (Semver.InvalidVersion "v1.0.0")) (Semver.parse "v1.0.0"),
+      Test.equal (Err (Semver.InvalidVersion " 1.0.0")) (Semver.parse " 1.0.0"),
+      Test.equal (Err (Semver.InvalidVersion "1.0.0 ")) (Semver.parse "1.0.0 "),
+      Test.equal (Err (Semver.InvalidVersion "1.2")) (Semver.parse "1.2"),
+      Test.equal (Err (Semver.InvalidVersion "1.2.3.4")) (Semver.parse "1.2.3.4"),
+      Test.equal (Err (Semver.InvalidVersion "01.2.3")) (Semver.parse "01.2.3"),
+      Test.equal (Err (Semver.InvalidVersion "1.02.3")) (Semver.parse "1.02.3"),
+      Test.equal (Err (Semver.InvalidVersion "1.2.03")) (Semver.parse "1.2.03"),
+      Test.equal (Err (Semver.InvalidVersion "-1.0.0")) (Semver.parse "-1.0.0"),
+      Test.equal (Err (Semver.InvalidVersion "+1.0.0")) (Semver.parse "+1.0.0"),
+      Test.equal (Err (Semver.InvalidVersion "999999999999.0.0")) (Semver.parse "999999999999.0.0"),
+      Test.equal (Err (Semver.InvalidPrerelease "")) (Semver.parse "1.0.0-"),
+      Test.equal (Err (Semver.InvalidPrerelease "")) (Semver.parse "1.0.0-+build"),
+      Test.equal (Err (Semver.InvalidPrerelease "01")) (Semver.parse "1.0.0-01"),
+      Test.equal (Err (Semver.InvalidPrerelease "00")) (Semver.parse "1.0.0-alpha.00"),
+      Test.equal (Err (Semver.InvalidPrerelease "")) (Semver.parse "1.0.0-alpha..1"),
+      Test.equal (Err (Semver.InvalidPrerelease "alpha_1")) (Semver.parse "1.0.0-alpha_1"),
+      Test.equal
+        (Err (Semver.InvalidPrerelease "999999999999"))
+        (Semver.parse "1.0.0-999999999999"),
+      Test.equal (Err (Semver.InvalidBuild "")) (Semver.parse "1.0.0+"),
+      Test.equal (Err (Semver.InvalidBuild "")) (Semver.parse "1.0.0+a..b"),
+      Test.equal (Err (Semver.InvalidBuild "a+b")) (Semver.parse "1.0.0+a+b"),
+      Test.equal (Err (Semver.InvalidBuild "bad$")) (Semver.parse "1.0.0+bad$"),
+    ]
+  ),
+]
+
+ordering_and_mutation_tests : List Test.Test
+let ordering_and_mutation_tests = [
+  Test.test "SemVer 2.0.0 section 11 official precedence chain sorts strictly" (fun () ->
+    let raw_chain = [
+      "1.0.0-1",
+      "1.0.0-2",
+      "1.0.0-10",
+      "1.0.0-alpha",
+      "1.0.0-alpha.1",
+      "1.0.0-alpha.beta",
+      "1.0.0-beta",
+      "1.0.0-beta.2",
+      "1.0.0-beta.11",
+      "1.0.0-rc.1",
+      "1.0.0",
+      "1.0.1",
+      "1.1.0",
+      "2.0.0-alpha.1",
+      "2.0.0",
+    ]
+    match Result.all (List.map Semver.parse raw_chain) with
+    | Err err -> Test.is_true ("chain parse failed: " ++ show err) false
+    | Ok chain ->
+      let pairs_ok =
+        List.all
+          (fun (a, b) -> compare a b == LT && compare b a == GT && a != b)
+          (List.zip chain (List.drop 1 chain))
+      Test.all [
+        Test.is_true "every adjacent pair is strictly increasing" pairs_ok,
+        Test.equal chain (List.sort (List.reverse chain)),
+      ]
+  ),
+  Test.test "Eq, Ord, and Hash ignore build metadata while exact_equal checks it" (fun () ->
+    match (Semver.parse "1.0.0-alpha+001", Semver.parse "1.0.0-alpha+002") with
+    | (Ok a, Ok b) ->
+      Test.all [
+        Test.equal a b,
+        Test.equal EQ (compare a b),
+        Test.equal (hash a) (hash b),
+        Test.equal false (Semver.exact_equal a b),
+        Test.equal true (Semver.exact_equal a a),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+  Test.test "with_prerelease, with_build, and bump helpers update versions properly" (fun () ->
+    expect_ok_semver "base" (Semver.parse "1.2.3-alpha.1+build.9") (fun v ->
+      let cleared_pre = Semver.with_prerelease [] v
+      let cleared_bld = Semver.with_build [] v
+      let updated_pre = Semver.with_prerelease ["rc", "2"] v
+      let updated_bld = Semver.with_build ["001", "sha"] v
+      Test.all [
+        Test.equal (Ok "1.2.3+build.9") (Result.map Semver.to_string cleared_pre),
+        Test.equal (Ok "1.2.3-alpha.1") (Result.map Semver.to_string cleared_bld),
+        Test.equal (Ok "1.2.3-rc.2+build.9") (Result.map Semver.to_string updated_pre),
+        Test.equal (Ok "1.2.3-alpha.1+001.sha") (Result.map Semver.to_string updated_bld),
+        Test.equal (Err (Semver.InvalidPrerelease "01")) (Semver.with_prerelease ["01"] v),
+        Test.equal (Err (Semver.InvalidBuild "")) (Semver.with_build [""] v),
+        Test.equal "2.0.0" (Semver.to_string (Semver.bump_major v)),
+        Test.equal "1.3.0" (Semver.to_string (Semver.bump_minor v)),
+        Test.equal "1.2.4" (Semver.to_string (Semver.bump_patch v)),
+      ]
+    )
+  ),
+]
+
+range_tests : List Test.Test
+let range_tests = [
+  Test.test "caret ranges enforce ^M.m.p, ^0.m.p, and ^0.0.p rules" (fun () ->
+    Test.all [
+      check_satisfies "^1.2.3" "1.2.3" true,
+      check_satisfies "^1.2.3" "1.2.4" true,
+      check_satisfies "^1.2.3" "1.9.9" true,
+      check_satisfies "^1.2.3" "1.2.2" false,
+      check_satisfies "^1.2.3" "2.0.0" false,
+      check_satisfies "^1.2.3" "2.0.0-alpha.1" false,
+      check_satisfies "^0.2.3" "0.2.3" true,
+      check_satisfies "^0.2.3" "0.2.9" true,
+      check_satisfies "^0.2.3" "0.2.2" false,
+      check_satisfies "^0.2.3" "0.3.0" false,
+      check_satisfies "^0.2.3" "0.3.0-alpha.1" false,
+      check_satisfies "^0.2.3" "1.0.0" false,
+      check_satisfies "^0.0.3" "0.0.3" true,
+      check_satisfies "^0.0.3" "0.0.2" false,
+      check_satisfies "^0.0.3" "0.0.4" false,
+      check_satisfies "^0.0.3" "0.0.4-alpha.1" false,
+      check_satisfies "^0.0.0" "0.0.0" true,
+      check_satisfies "^0.0.0" "0.0.1" false,
+    ]
+  ),
+  Test.test "tilde, comparison, wildcard, AND, and OR ranges evaluate accurately" (fun () ->
+    Test.all [
+      check_satisfies "~1.2.3" "1.2.3" true,
+      check_satisfies "~1.2.3" "1.2.9" true,
+      check_satisfies "~1.2.3" "1.2.2" false,
+      check_satisfies "~1.2.3" "1.3.0" false,
+      check_satisfies "~0.2.3" "0.2.4" true,
+      check_satisfies "~0.2.3" "0.3.0" false,
+      check_satisfies "~0.0.3" "0.0.3" true,
+      check_satisfies "~0.0.3" "0.0.4" true,
+      check_satisfies "~0.0.3" "0.1.0" false,
+      check_satisfies "*" "0.0.0" true,
+      check_satisfies "*" "99.9.9" true,
+      check_satisfies "*" "1.0.0-alpha.1" false,
+      check_satisfies "1.2.3" "1.2.3" true,
+      check_satisfies "1.2.3" "1.2.3+build.5" true,
+      check_satisfies "=1.2.3" "1.2.4" false,
+      check_satisfies ">= 1.0.0 < 2.0.0" "1.0.0" true,
+      check_satisfies ">= 1.0.0 < 2.0.0" "1.9.9" true,
+      check_satisfies ">= 1.0.0 < 2.0.0" "2.0.0" false,
+      check_satisfies "<=1.0.0 || >2.0.0" "1.0.0" true,
+      check_satisfies "<=1.0.0 || >2.0.0" "1.5.0" false,
+      check_satisfies "<=1.0.0 || >2.0.0" "2.0.0" false,
+      check_satisfies "<=1.0.0 || >2.0.0" "2.0.1" true,
+    ]
+  ),
+  Test.test
+    "prerelease matching requires same (major, minor, patch) in the matching AND set"
+    (fun () ->
+      Test.all [
+        check_satisfies "^1.2.3-alpha.1" "1.2.3-alpha.1" true,
+        check_satisfies "^1.2.3-alpha.1" "1.2.3-beta.1" true,
+        check_satisfies "^1.2.3-alpha.1" "1.2.3" true,
+        check_satisfies "^1.2.3-alpha.1" "1.3.0" true,
+        check_satisfies "^1.2.3-alpha.1" "1.2.3-alpha.0" false,
+        check_satisfies "^1.2.3-alpha.1" "1.2.4-alpha.1" false,
+        check_satisfies "^1.2.3-alpha.1" "2.0.0-alpha.1" false,
+        check_satisfies ">=1.2.3-alpha.1 <2.0.0-beta.2" "1.2.3-beta.1" true,
+        check_satisfies ">=1.2.3-alpha.1 <2.0.0-beta.2" "2.0.0-alpha.1" true,
+        check_satisfies ">=1.2.3-alpha.1 <2.0.0-beta.2" "1.5.0-alpha.1" false,
+        check_satisfies ">=1.2.3-alpha.1 <2.0.0-beta.2" "2.0.0-beta.2" false,
+        check_satisfies "=1.0.0-alpha.1 || ^2.0.0" "1.0.0-alpha.1" true,
+        check_satisfies "=1.0.0-alpha.1 || ^2.0.0" "2.0.0-alpha.1" false,
+      ]
+    ),
+  Test.test "parse_range rejects invalid syntax and Display round-trips" (fun () ->
+    Test.all [
+      Test.equal (Err (Semver.InvalidRange "")) (Semver.parse_range ""),
+      Test.equal (Err (Semver.InvalidRange "   ")) (Semver.parse_range "   "),
+      Test.equal (Err (Semver.InvalidRange "|| ^1.0.0")) (Semver.parse_range "|| ^1.0.0"),
+      Test.equal (Err (Semver.InvalidRange "^1.0.0 ||")) (Semver.parse_range "^1.0.0 ||"),
+      Test.equal (Err (Semver.InvalidRange "^v1.0.0")) (Semver.parse_range "^v1.0.0"),
+      Test.equal (Err (Semver.InvalidRange ">=")) (Semver.parse_range ">="),
+      Test.equal (Err (Semver.InvalidRange "*foo")) (Semver.parse_range "*foo"),
+      Test.equal (Err (Semver.InvalidRange "==1.0.0")) (Semver.parse_range "==1.0.0"),
+      Test.equal (Err (Semver.InvalidRange "~>1.0.0")) (Semver.parse_range "~>1.0.0"),
+      Test.equal (Err (Semver.InvalidRange "1.0.0 | 2.0.0")) (Semver.parse_range "1.0.0 | 2.0.0"),
+      expect_ok_range
+        "display_roundtrip"
+        (Semver.parse_range ">= 1.0.0 < 2.0.0 || ^3.1.0")
+        (fun r ->
+          Test.all [
+            Test.equal ">=1.0.0 <2.0.0 || ^3.1.0" (display r),
+            Test.equal ">=1.0.0 <2.0.0 || ^3.1.0" (show r),
+            Test.equal (Ok r) (Semver.parse_range (display r)),
+          ]
+        ),
+    ]
+  ),
+]
+
+codec_tests : List Test.Test
+let codec_tests = [
+  Test.test "Semver.json and Semver.range_json round-trip and reject invalid JSON" (fun () ->
+    match (Semver.parse "1.2.3-rc.1+build.42", Semver.parse_range "^1.2.0 || ~2.3.4") with
+    | (Ok ver, Ok range) ->
+      let ver_text = Result.map Json.stringify (Codec.encode_result Semver.json ver)
+      let range_text = Result.map Json.stringify (Codec.encode_result Semver.range_json range)
+      let bad_ver = Json.parse "\"v1.0.0\"" |> Result.bind (Codec.decode_result Semver.json)
+      let bad_ver_type = Json.parse "123" |> Result.bind (Codec.decode_result Semver.json)
+      let bad_range =
+        Json.parse "\"invalid\"" |> Result.bind (Codec.decode_result Semver.range_json)
+      Test.all [
+        Test.equal (Ok "\"1.2.3-rc.1+build.42\"") ver_text,
+        Test.equal (Ok "\"^1.2.0 || ~2.3.4\"") range_text,
+        match roundtrip_semver_json ver with
+        | Ok decoded ->
+          Test.is_true "exact_equal after json roundtrip" (Semver.exact_equal ver decoded)
+        | Err err -> Test.is_true ("unexpected error " ++ show err) false,
+        Test.equal (Ok range) (roundtrip_range_json range),
+        Test.is_true "rejects invalid semver string" (Result.is_err bad_ver),
+        Test.is_true "rejects non-string semver JSON" (Result.is_err bad_ver_type),
+        Test.is_true "rejects invalid range string" (Result.is_err bad_range),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+]
+
+type alias SemverSpec = ((Int, (Int, Int)), (List String, List String))
+
+gen_pre_token : Gen.Gen String
+let gen_pre_token = Gen.one_of ["0", "1", "2", "10", "alpha", "beta", "rc", "0a", "x-y", "-"]
+
+gen_build_token : Gen.Gen String
+let gen_build_token = Gen.one_of ["001", "build", "sha-123", "20260101", "exp"]
+
+gen_semver_spec : Gen.Gen SemverSpec
+let gen_semver_spec =
+  let core_gen = Gen.pair (Gen.int 0 4) (Gen.pair (Gen.int 0 4) (Gen.int 0 4))
+  let meta_gen = Gen.pair (Gen.list 3 gen_pre_token) (Gen.list 2 gen_build_token)
+  Gen.pair core_gen meta_gen
+
+build_semver : SemverSpec -> Result Semver.SemverError Semver.Semver
+let build_semver ((maj, (min, pat)), (pre, bld)) =
+  Semver.make maj min pat
+  |> Result.bind (Semver.with_prerelease pre)
+  |> Result.bind (Semver.with_build bld)
+
+flip_ordering : Ordering -> Ordering
+let flip_ordering ord =
+  match ord with
+  | LT -> GT
+  | EQ -> EQ
+  | GT -> LT
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "parse(to_string v) and JSON codec round-trip with exact_equal"
+    gen_semver_spec
+    (fun spec ->
+      expect_ok_semver "build" (build_semver spec) (fun v ->
+        let reparsed = Semver.parse (Semver.to_string v)
+        let json_rt = roundtrip_semver_json v
+        Test.all [
+          expect_ok_semver "reparse" reparsed (fun v2 ->
+            Test.is_true "exact_equal after parse(to_string)" (Semver.exact_equal v v2)
+          ),
+          match json_rt with
+          | Ok v3 -> Test.is_true "exact_equal after json roundtrip" (Semver.exact_equal v v3)
+          | Err err -> Test.is_true ("json roundtrip failed: " ++ show err) false,
+        ]
+      )
+    ),
+  Test.property
+    "Ord, Eq, and Hash obey total-order laws and consistency"
+    (Gen.pair gen_semver_spec (Gen.pair gen_semver_spec gen_semver_spec))
+    (fun (sa, (sb, sc)) ->
+      match (build_semver sa, build_semver sb, build_semver sc) with
+      | (Ok a, Ok b, Ok c) ->
+        let ab = compare a b
+        let ba = compare b a
+        let bc = compare b c
+        let ac = compare a c
+        let transitive_ok =
+          if ab == LT && bc == LT then ac == LT else if ab == GT && bc == GT then ac == GT else true
+        let hash_ok = if a == b then hash a == hash b else true
+        Test.all [
+          Test.equal EQ (compare a a),
+          Test.equal (flip_ordering ab) ba,
+          Test.equal (ab == EQ) (a == b),
+          Test.is_true "hash agrees with Eq" hash_ok,
+          Test.is_true "Ord is transitive" transitive_ok,
+        ]
+      | _ -> Test.is_true "spec build failed" false
+    ),
+  Test.property
+    "bumps strictly increase version and clear prerelease and build"
+    gen_semver_spec
+    (fun spec ->
+      expect_ok_semver "build" (build_semver spec) (fun v ->
+        let b_pat = Semver.bump_patch v
+        let b_min = Semver.bump_minor v
+        let b_maj = Semver.bump_major v
+        Test.all [
+          Test.is_true "bump_patch > v" (compare b_pat v == GT),
+          Test.is_true "bump_minor > bump_patch" (compare b_min b_pat == GT),
+          Test.is_true "bump_major > bump_minor" (compare b_maj b_min == GT),
+          Test.equal false (Semver.is_prerelease b_pat),
+          Test.equal [] (Semver.build b_pat),
+          Test.equal false (Semver.is_prerelease b_min),
+          Test.equal [] (Semver.build b_min),
+          Test.equal false (Semver.is_prerelease b_maj),
+          Test.equal [] (Semver.build b_maj),
+        ]
+      )
+    ),
+  Test.property
+    "release versions satisfy ^v, ~v, =v, >=v, <=v, * and range_json round-trips"
+    (Gen.pair (Gen.int 0 5) (Gen.pair (Gen.int 0 5) (Gen.int 0 5)))
+    (fun (maj, (min, pat)) ->
+      expect_ok_semver "make" (Semver.make maj min pat) (fun v ->
+        let s = Semver.to_string v
+        let range_str = "^" ++ s ++ " || ~" ++ s
+        Test.all [
+          check_satisfies ("^" ++ s) s true,
+          check_satisfies ("~" ++ s) s true,
+          check_satisfies ("=" ++ s) s true,
+          check_satisfies (">=" ++ s) s true,
+          check_satisfies ("<=" ++ s) s true,
+          check_satisfies "*" s true,
+          check_satisfies ("<" ++ s) s false,
+          check_satisfies (">" ++ s) s false,
+          expect_ok_range "compound" (Semver.parse_range range_str) (fun r ->
+            Test.all [
+              Test.equal (Ok r) (Semver.parse_range (display r)),
+              Test.equal (Ok r) (roundtrip_range_json r),
+            ]
+          ),
+        ]
+      )
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "parsing and construction" parsing_and_construction_tests,
+  Test.group "ordering and mutation" ordering_and_mutation_tests,
+  Test.group "version ranges" range_tests,
+  Test.group "json codecs" codec_tests,
+  Test.group "properties" property_tests,
+]

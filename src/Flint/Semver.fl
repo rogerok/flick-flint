@@ -1,0 +1,600 @@
+/// Strict Semantic Versioning 2.0.0 (`Semver`) parsing, total precedence ordering,
+/// version manipulation, npm/Cargo-compatible version ranges (`VersionRange`),
+/// and canonical JSON codecs.
+///
+/// Equality (`Eq`), ordering (`Ord`), and hashing (`Hash`) on `Semver` follow
+/// SemVer 2.0.0 §10–§11 and ignore build metadata so that `a == b` always agrees
+/// with `compare a b == EQ`. Use `exact_equal` when build metadata must also match.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let v = Semver.parse "1.2.3-alpha.1+build.42"
+/// let range = Semver.parse_range "^1.2.0"
+/// ```
+module Flint.Semver exposing (
+  PrereleaseId(..),
+  Semver,
+  SemverError(..),
+  VersionRange,
+  build,
+  bump_major,
+  bump_minor,
+  bump_patch,
+  exact_equal,
+  is_prerelease,
+  json,
+  major,
+  make,
+  minor,
+  parse,
+  parse_range,
+  patch,
+  prerelease,
+  range_json,
+  satisfies,
+  to_string,
+  with_build,
+  with_prerelease,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+
+/// A single dot-separated SemVer 2.0.0 prerelease identifier.
+///
+/// Numeric identifiers compare numerically and always sort before alphanumeric
+/// identifiers, which compare lexically in ASCII sort order.
+type PrereleaseId = Numeric Int | Alphanumeric String
+  deriving Eq, Show
+
+/// Failure modes returned by `Semver` constructors, parsers, builders, and range parsers.
+type SemverError =
+  | InvalidVersion String
+  | InvalidPrerelease String
+  | InvalidBuild String
+  | NegativeComponent String Int
+  | InvalidRange String
+  deriving Eq, Show
+
+type alias SemverFields = {
+  major : Int
+  minor : Int
+  patch : Int
+  prerelease : List PrereleaseId
+  build : List String
+}
+
+/// A validated Semantic Version 2.0.0 value.
+///
+/// `Eq`, `Ord`, and `Hash` ignore build metadata per SemVer 2.0.0 §10–§11;
+/// use `exact_equal` to compare build metadata as well.
+opaque type Semver = Semver SemverFields
+
+type RangeOp = OpEq | OpLt | OpLe | OpGt | OpGe | OpCaret | OpTilde
+  deriving Eq, Show
+
+type Comparator = Any | Comp RangeOp Semver
+  deriving Eq, Show
+
+/// A parsed SemVer version range expressed as OR-joined (`||`) conjunctions of
+/// whitespace-separated comparators (`*`, `=`, `<`, `<=`, `>`, `>=`, `^`, `~`).
+opaque type VersionRange = VersionRange (List (List Comparator))
+
+prerelease_id_to_string : PrereleaseId -> String
+let prerelease_id_to_string id =
+  match id with
+  | Numeric n -> Int.to_string n
+  | Alphanumeric s -> s
+
+compare_prerelease_id : PrereleaseId -> PrereleaseId -> Ordering
+let compare_prerelease_id a b =
+  match (a, b) with
+  | (Numeric x, Numeric y) -> compare x y
+  | (Numeric _, Alphanumeric _) -> LT
+  | (Alphanumeric _, Numeric _) -> GT
+  | (Alphanumeric x, Alphanumeric y) -> compare x y
+
+instance Ord PrereleaseId =
+  let compare a b = compare_prerelease_id a b
+
+instance Hash PrereleaseId =
+  let hash id =
+    match id with
+    | Numeric n -> hash n * 31 + 1
+    | Alphanumeric s -> hash s * 31 + 2
+
+instance Display PrereleaseId =
+  let display id = prerelease_id_to_string id
+
+compare_prerelease_lists : List PrereleaseId -> List PrereleaseId -> Ordering
+let compare_prerelease_lists xs ys =
+  match (xs, ys) with
+  | ([], []) -> EQ
+  | ([], [_, ..._]) -> GT
+  | ([_, ..._], []) -> LT
+  | _ -> compare xs ys
+
+compare_semver : Semver -> Semver -> Ordering
+let compare_semver (Semver a) (Semver b) =
+  match compare a.major b.major with
+  | EQ ->
+    match compare a.minor b.minor with
+    | EQ ->
+      match compare a.patch b.patch with
+      | EQ -> compare_prerelease_lists a.prerelease b.prerelease
+      | ord -> ord
+    | ord -> ord
+  | ord -> ord
+
+instance Eq Semver =
+  let eq a b = compare_semver a b == EQ
+
+instance Ord Semver =
+  let compare a b = compare_semver a b
+
+instance Hash Semver =
+  let hash (Semver v) =
+    (((hash v.major * 31 + hash v.minor) * 31 + hash v.patch) * 31) + hash v.prerelease
+
+instance Show Semver =
+  let show v = to_string v
+
+instance Display Semver =
+  let display v = to_string v
+
+range_op_prefix : RangeOp -> String
+let range_op_prefix op =
+  match op with
+  | OpEq -> "="
+  | OpLt -> "<"
+  | OpLe -> "<="
+  | OpGt -> ">"
+  | OpGe -> ">="
+  | OpCaret -> "^"
+  | OpTilde -> "~"
+
+range_op_tag : RangeOp -> Int
+let range_op_tag op =
+  match op with
+  | OpEq -> 1
+  | OpLt -> 2
+  | OpLe -> 3
+  | OpGt -> 4
+  | OpGe -> 5
+  | OpCaret -> 6
+  | OpTilde -> 7
+
+comparator_to_string : Comparator -> String
+let comparator_to_string comp =
+  match comp with
+  | Any -> "*"
+  | Comp op v -> range_op_prefix op ++ to_string v
+
+range_to_string : VersionRange -> String
+let range_to_string (VersionRange clauses) =
+  clauses
+  |> List.map (fun clause -> String.join " " (List.map comparator_to_string clause))
+  |> String.join " || "
+
+instance Hash Comparator =
+  let hash comp =
+    match comp with
+    | Any -> 17
+    | Comp op v -> range_op_tag op * 31 + hash v
+
+instance Eq VersionRange =
+  let eq (VersionRange a) (VersionRange b) = a == b
+
+instance Hash VersionRange =
+  let hash (VersionRange clauses) = hash clauses
+
+instance Show VersionRange =
+  let show r = range_to_string r
+
+instance Display VersionRange =
+  let display r = range_to_string r
+
+/// Constructs a release `Semver` from non-negative `major`, `minor`, and `patch`
+/// components with empty prerelease and build metadata.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let v = Semver.make 1 2 3
+/// ```
+make : Int -> Int -> Int -> Result SemverError Semver
+let make maj min pat =
+  if maj < 0 then
+    Err (NegativeComponent "major" maj)
+  else if min < 0 then
+    Err (NegativeComponent "minor" min)
+  else if pat < 0 then
+    Err (NegativeComponent "patch" pat)
+  else
+    Ok (Semver { major = maj; minor = min; patch = pat; prerelease = []; build = [] })
+
+is_ident_char : String -> Bool
+let is_ident_char ch = Ascii.is_alnum ch || ch == "-"
+
+is_all_digits : String -> Bool
+let is_all_digits text = String.length text > 0 && List.all Ascii.is_digit (String.chars text)
+
+is_valid_ident : String -> Bool
+let is_valid_ident text = String.length text > 0 && List.all is_ident_char (String.chars text)
+
+parse_strict_uint : String -> Option Int
+let parse_strict_uint text =
+  if not (is_all_digits text) then
+    None
+  else if String.length text > 1 && String.starts_with "0" text then
+    None
+  else
+    match Int.parse text with
+    | Some n -> if n >= 0 then Some n else None
+    | None -> None
+
+parse_prerelease_id : String -> Result SemverError PrereleaseId
+let parse_prerelease_id raw =
+  if not (is_valid_ident raw) then
+    Err (InvalidPrerelease raw)
+  else if is_all_digits raw then
+    match parse_strict_uint raw with
+    | Some n -> Ok (Numeric n)
+    | None -> Err (InvalidPrerelease raw)
+  else
+    Ok (Alphanumeric raw)
+
+parse_build_id : String -> Result SemverError String
+let parse_build_id raw = if is_valid_ident raw then Ok raw else Err (InvalidBuild raw)
+
+parse_prerelease_list : String -> Result SemverError (List PrereleaseId)
+let parse_prerelease_list text =
+  if text == "" then
+    Err (InvalidPrerelease "")
+  else
+    Result.all (List.map parse_prerelease_id (String.split "." text))
+
+parse_build_list : String -> Result SemverError (List String)
+let parse_build_list text =
+  if text == "" then
+    Err (InvalidBuild "")
+  else
+    Result.all (List.map parse_build_id (String.split "." text))
+
+split_once : String -> String -> (String, Option String)
+let split_once sep text =
+  match String.index_of sep text with
+  | None -> (text, None)
+  | Some idx ->
+    let left = String.slice 0 idx text
+    let right = String.slice (idx + String.length sep) (String.length text) text
+    (left, Some right)
+
+parse_core : String -> String -> Result SemverError (Int, Int, Int)
+let parse_core raw core =
+  match String.split "." core with
+  | [maj_s, min_s, pat_s] ->
+    match (parse_strict_uint maj_s, parse_strict_uint min_s, parse_strict_uint pat_s) with
+    | (Some maj, Some min, Some pat) -> Ok (maj, min, pat)
+    | _ -> Err (InvalidVersion raw)
+  | _ -> Err (InvalidVersion raw)
+
+/// Parses a strict SemVer 2.0.0 string (`MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`).
+///
+/// Rejects leading `"v"`, surrounding whitespace, leading zeros in numeric
+/// components or numeric prerelease identifiers, empty identifiers, and
+/// non-ASCII or disallowed characters.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let ok = Semver.parse "2.1.0-rc.1+20260101"
+/// let bad = Semver.parse "v1.0.0" // Err (Semver.InvalidVersion "v1.0.0")
+/// ```
+parse : String -> Result SemverError Semver
+let parse raw =
+  let (without_build, build_opt) = split_once "+" raw
+  let (core_str, pre_opt) = split_once "-" without_build
+  let core_res = parse_core raw core_str
+  let pre_res =
+    match pre_opt with
+    | None -> Ok []
+    | Some pre_str -> parse_prerelease_list pre_str
+  let build_res =
+    match build_opt with
+    | None -> Ok []
+    | Some build_str -> parse_build_list build_str
+  match (core_res, pre_res, build_res) with
+  | (Ok (maj, min, pat), Ok pre, Ok bld) ->
+    Ok (Semver { major = maj; minor = min; patch = pat; prerelease = pre; build = bld })
+  | (Err err, _, _) -> Err err
+  | (_, Err err, _) -> Err err
+  | (_, _, Err err) -> Err err
+
+/// Returns the major version component.
+major : Semver -> Int
+let major (Semver v) = v.major
+
+/// Returns the minor version component.
+minor : Semver -> Int
+let minor (Semver v) = v.minor
+
+/// Returns the patch version component.
+patch : Semver -> Int
+let patch (Semver v) = v.patch
+
+/// Returns the list of prerelease identifiers (empty for normal releases).
+prerelease : Semver -> List PrereleaseId
+let prerelease (Semver v) = v.prerelease
+
+/// Returns the list of build metadata identifiers.
+build : Semver -> List String
+let build (Semver v) = v.build
+
+/// Returns `true` when the version carries one or more prerelease identifiers.
+is_prerelease : Semver -> Bool
+let is_prerelease (Semver v) = not (List.is_empty v.prerelease)
+
+/// Formats a `Semver` in canonical SemVer 2.0.0 notation, including prerelease
+/// and build metadata when present.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let text = Result.map Semver.to_string (Semver.make 1 2 3) // Ok "1.2.3"
+/// ```
+to_string : Semver -> String
+let to_string (Semver v) =
+  let base = Int.to_string v.major ++ "." ++ Int.to_string v.minor ++ "." ++ Int.to_string v.patch
+  let pre_part =
+    if List.is_empty v.prerelease then
+      ""
+    else
+      "-" ++ String.join "." (List.map prerelease_id_to_string v.prerelease)
+  let build_part = if List.is_empty v.build then "" else "+" ++ String.join "." v.build
+  base ++ pre_part ++ build_part
+
+/// Tests exact structural equality including build metadata.
+///
+/// Unlike `==` (which follows SemVer 2.0.0 §10–§11 and ignores build metadata),
+/// `exact_equal` returns `false` when build metadata differs.
+exact_equal : Semver -> Semver -> Bool
+let exact_equal (Semver a) (Semver b) =
+  a.major == b.major
+    && a.minor == b.minor
+    && a.patch == b.patch
+    && a.prerelease == b.prerelease
+    && a.build == b.build
+
+/// Replaces the prerelease identifiers after validating each identifier per
+/// SemVer 2.0.0 §9. Passing an empty list clears the prerelease tag.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let alpha = Semver.make 1 0 0 |> Result.bind (Semver.with_prerelease ["alpha", "1"])
+/// ```
+with_prerelease : List String -> Semver -> Result SemverError Semver
+let with_prerelease ids (Semver v) =
+  match Result.all (List.map parse_prerelease_id ids) with
+  | Ok parsed ->
+    Ok
+      (Semver {
+        major = v.major
+        minor = v.minor
+        patch = v.patch
+        prerelease = parsed
+        build = v.build
+      })
+  | Err err -> Err err
+
+/// Replaces the build metadata identifiers after validating each identifier per
+/// SemVer 2.0.0 §10. Passing an empty list clears build metadata.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let built = Semver.make 1 0 0 |> Result.bind (Semver.with_build ["sha", "5114f85"])
+/// ```
+with_build : List String -> Semver -> Result SemverError Semver
+let with_build ids (Semver v) =
+  match Result.all (List.map parse_build_id ids) with
+  | Ok parsed ->
+    Ok
+      (Semver {
+        major = v.major
+        minor = v.minor
+        patch = v.patch
+        prerelease = v.prerelease
+        build = parsed
+      })
+  | Err err -> Err err
+
+/// Increments the major version, resetting minor and patch to `0` and clearing
+/// prerelease and build metadata.
+bump_major : Semver -> Semver
+let bump_major (Semver v) =
+  Semver { major = v.major + 1; minor = 0; patch = 0; prerelease = []; build = [] }
+
+/// Increments the minor version, resetting patch to `0` and clearing prerelease
+/// and build metadata.
+bump_minor : Semver -> Semver
+let bump_minor (Semver v) =
+  Semver { major = v.major; minor = v.minor + 1; patch = 0; prerelease = []; build = [] }
+
+/// Increments the patch version and clears prerelease and build metadata.
+bump_patch : Semver -> Semver
+let bump_patch (Semver v) =
+  Semver { major = v.major; minor = v.minor; patch = v.patch + 1; prerelease = []; build = [] }
+
+skip_spaces : String -> Int -> Int
+let skip_spaces text start =
+  let len = String.length text
+  let mut i = start
+  while i < len && Ascii.is_whitespace (String.slice i (i + 1) text) do { i = i + 1 }
+  i
+
+scan_token_end : String -> Int -> Int
+let scan_token_end text start =
+  let len = String.length text
+  let mut i = start
+  while i < len && not (Ascii.is_whitespace (String.slice i (i + 1) text)) do { i = i + 1 }
+  i
+
+match_range_op : String -> Int -> Option (RangeOp, Int)
+let match_range_op text idx =
+  let two = String.slice idx (idx + 2) text
+  if two == "<=" then
+    Some (OpLe, idx + 2)
+  else if two == ">=" then
+    Some (OpGe, idx + 2)
+  else
+    match String.slice idx (idx + 1) text with
+    | "<" -> Some (OpLt, idx + 1)
+    | ">" -> Some (OpGt, idx + 1)
+    | "=" -> Some (OpEq, idx + 1)
+    | "^" -> Some (OpCaret, idx + 1)
+    | "~" -> Some (OpTilde, idx + 1)
+    | _ -> None
+
+parse_comparator_at : String -> String -> Int -> Result SemverError (Comparator, Int)
+let parse_comparator_at raw clause idx =
+  let ch = String.slice idx (idx + 1) clause
+  if ch == "*" then
+    let next = idx + 1
+    let len = String.length clause
+    if next < len && not (Ascii.is_whitespace (String.slice next (next + 1) clause)) then
+      Err (InvalidRange raw)
+    else
+      Ok (Any, next)
+  else
+    let (op, ver_pos) =
+      match match_range_op clause idx with
+      | Some (found_op, after_op) -> (found_op, skip_spaces clause after_op)
+      | None -> (OpEq, idx)
+    let end_pos = scan_token_end clause ver_pos
+    if end_pos <= ver_pos then
+      Err (InvalidRange raw)
+    else
+      match parse (String.slice ver_pos end_pos clause) with
+      | Ok ver -> Ok (Comp op ver, end_pos)
+      | Err _ -> Err (InvalidRange raw)
+
+parse_clause_loop :
+  String -> String -> Int -> List Comparator -> Result SemverError (List Comparator)
+let rec parse_clause_loop raw clause idx acc =
+  let pos = skip_spaces clause idx
+  if pos >= String.length clause then
+    if List.is_empty acc then Err (InvalidRange raw) else Ok acc
+  else
+    match parse_comparator_at raw clause pos with
+    | Ok (comp, next_pos) -> parse_clause_loop raw clause next_pos (acc ++ [comp])
+    | Err err -> Err err
+
+/// Parses a SemVer version range composed of `||`-separated OR branches of
+/// whitespace-separated AND comparators.
+///
+/// Supported comparators: `*`, `=`, `<`, `<=`, `>`, `>=`, `^` (caret with
+/// `^0.x.y` and `^0.0.z` rules), `~` (tilde), and bare exact versions (`1.2.3`).
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let range = Semver.parse_range "^1.2.3 || >=2.0.0 <3.0.0"
+/// ```
+parse_range : String -> Result SemverError VersionRange
+let parse_range raw =
+  let branches = String.split "||" raw
+  match Result.all (List.map (parse_clause_loop raw _ 0 []) branches) with
+  | Ok clauses -> Ok (VersionRange clauses)
+  | Err err -> Err err
+
+satisfies_caret : Semver -> Semver -> Bool
+let satisfies_caret (Semver t) (Semver v) =
+  if compare_semver (Semver v) (Semver t) == LT then
+    false
+  else if t.major > 0 then
+    v.major == t.major
+  else if t.minor > 0 then
+    v.major == 0 && v.minor == t.minor
+  else
+    v.major == 0 && v.minor == 0 && v.patch == t.patch
+
+satisfies_tilde : Semver -> Semver -> Bool
+let satisfies_tilde (Semver t) (Semver v) =
+  compare_semver (Semver v) (Semver t) != LT && v.major == t.major && v.minor == t.minor
+
+satisfies_comparator : Comparator -> Semver -> Bool
+let satisfies_comparator comp version =
+  match comp with
+  | Any -> true
+  | Comp OpEq target -> compare_semver version target == EQ
+  | Comp OpLt target -> compare_semver version target == LT
+  | Comp OpLe target -> compare_semver version target != GT
+  | Comp OpGt target -> compare_semver version target == GT
+  | Comp OpGe target -> compare_semver version target != LT
+  | Comp OpCaret target -> satisfies_caret target version
+  | Comp OpTilde target -> satisfies_tilde target version
+
+comparator_allows_prerelease : Semver -> Comparator -> Bool
+let comparator_allows_prerelease (Semver v) comp =
+  match comp with
+  | Any -> false
+  | Comp _ (Semver t) ->
+    not (List.is_empty t.prerelease)
+      && t.major == v.major
+      && t.minor == v.minor
+      && t.patch == v.patch
+
+satisfies_clause : List Comparator -> Semver -> Bool
+let satisfies_clause comps version =
+  if not (List.all (satisfies_comparator _ version) comps) then
+    false
+  else if is_prerelease version then
+    List.any (comparator_allows_prerelease version) comps
+  else
+    true
+
+/// Tests whether `version` satisfies `range`.
+///
+/// Follows the standard prerelease opt-in rule: a prerelease version satisfies
+/// an AND comparator set only if at least one comparator in that set carries a
+/// prerelease tag with the same `(major, minor, patch)` tuple.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let ok =
+///   match (Semver.parse_range "^1.2.0", Semver.parse "1.5.0") with
+///   | (Ok r, Ok v) -> Semver.satisfies r v // true
+///   | _ -> false
+/// ```
+satisfies : VersionRange -> Semver -> Bool
+let satisfies (VersionRange clauses) version = List.any (satisfies_clause _ version) clauses
+
+/// JSON codec encoding a `Semver` as a canonical SemVer 2.0.0 string and
+/// decoding with `parse`.
+json : PureCodec Json Semver
+let json =
+  Codec.transform_result
+    (fun text ->
+      match parse text with
+      | Ok ver -> Ok ver
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    to_string
+    String.json
+
+/// JSON codec encoding a `VersionRange` as a canonical range string and
+/// decoding with `parse_range`.
+range_json : PureCodec Json VersionRange
+let range_json =
+  Codec.transform_result
+    (fun text ->
+      match parse_range text with
+      | Ok range -> Ok range
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    range_to_string
+    String.json
