@@ -1,0 +1,6 @@
+.flick/
+dist/
+.build/
+node_modules/
+.sych-out/
+docs/api/

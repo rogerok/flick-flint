@@ -1,0 +1,221 @@
+/// Pure-Flick deterministic IEEE-754 mathematical helpers shared across `Flint` domains.
+private module Flint.Internal.Math exposing (
+  acos,
+  approx_eq,
+  asin,
+  atan,
+  atan2,
+  clamp_float,
+  cos,
+  deg_to_rad,
+  is_finite,
+  mod_pos,
+  rad_to_deg,
+  sin,
+  tan,
+)
+
+half_pi : Float
+let half_pi = Float.pi / 2.0
+
+quarter_pi : Float
+let quarter_pi = Float.pi / 4.0
+
+sixth_pi : Float
+let sixth_pi = Float.pi / 6.0
+
+pio2_1 : Float
+let pio2_1 = 1.5707963267341256
+
+pio2_2 : Float
+let pio2_2 = 6.077100506303966e-11
+
+pio2_3 : Float
+let pio2_3 = 2.0222662487959506e-21
+
+sqrt3 : Float
+let sqrt3 = Float.sqrt 3.0
+
+tan_pi12 : Float
+let tan_pi12 = 2.0 - sqrt3
+
+/// Converts an angle from degrees to radians.
+deg_to_rad : Float -> Float
+let deg_to_rad deg = deg * (Float.pi / 180.0)
+
+/// Converts an angle from radians to degrees.
+rad_to_deg : Float -> Float
+let rad_to_deg rad = rad * (180.0 / Float.pi)
+
+/// Returns `true` when `x` is neither `NaN` nor infinite.
+is_finite : Float -> Bool
+let is_finite = Float.is_finite
+
+/// Returns `true` when `a` and `b` are within `tolerance` of each other (`NaN` is never equal).
+approx_eq : Float -> Float -> Float -> Bool
+let approx_eq tolerance a b =
+  if Float.is_nan tolerance || tolerance < 0.0 || Float.is_nan a || Float.is_nan b then
+    false
+  else if a == b then
+    true
+  else
+    Float.abs (a - b) <= tolerance
+
+/// Clamps `x` into `[low, high]`, propagating `NaN`.
+clamp_float : Float -> Float -> Float -> Float
+let clamp_float low high x =
+  if Float.is_nan low || Float.is_nan high || Float.is_nan x then
+    Float.nan
+  else if x < low then
+    low
+  else if x > high then
+    high
+  else
+    x
+
+/// Positive modulo returning a value in `[0.0, modulus)`, or `NaN` for invalid inputs.
+mod_pos : Float -> Float -> Float
+let mod_pos modulus value =
+  if not (Float.is_finite modulus) || modulus <= 0.0 || not (Float.is_finite value) then
+    Float.nan
+  else
+    let r = value - modulus * Float.floor (value / modulus)
+    if r >= modulus || r < 0.0 then 0.0 else r
+
+sin_kernel : Float -> Float
+let sin_kernel r =
+  let r2 = r * r
+  let tail = 1.0 / 6227020800.0 + r2 * (-1.0 / 1307674368000.0 + r2 * (1.0 / 355687428096000.0))
+  let mid =
+    1.0 / 120.0
+      + r2 * (-1.0 / 5040.0 + r2 * (1.0 / 362880.0 + r2 * (-1.0 / 39916800.0 + r2 * tail)))
+  r * (1.0 + r2 * (-1.0 / 6.0 + r2 * mid))
+
+cos_kernel : Float -> Float
+let cos_kernel r =
+  let r2 = r * r
+  let tail = 1.0 / 479001600.0 + r2 * (-1.0 / 87178291200.0 + r2 * (1.0 / 20922789888000.0))
+  let mid =
+    1.0 / 24.0 + r2 * (-1.0 / 720.0 + r2 * (1.0 / 40320.0 + r2 * (-1.0 / 3628800.0 + r2 * tail)))
+  1.0 + r2 * (-0.5 + r2 * mid)
+
+reduce_nonneg : Float -> (Int, Float)
+let reduce_nonneg x =
+  let k = Float.floor (x / half_pi + 0.5)
+  let r = ((x - k * pio2_1) - k * pio2_2) - k * pio2_3
+  let q = Int.truncate (k - 4.0 * Float.floor (k / 4.0))
+  (q, r)
+
+sin_nonneg : Float -> Float
+let sin_nonneg x =
+  let (q, r) = reduce_nonneg x
+  match q with
+  | 0 -> sin_kernel r
+  | 1 -> cos_kernel r
+  | 2 -> -sin_kernel r
+  | _ -> -cos_kernel r
+
+cos_nonneg : Float -> Float
+let cos_nonneg x =
+  let (q, r) = reduce_nonneg x
+  match q with
+  | 0 -> cos_kernel r
+  | 1 -> -sin_kernel r
+  | 2 -> -cos_kernel r
+  | _ -> sin_kernel r
+
+/// Computes the sine of `x` (in radians) via Cody-Waite range reduction and Taylor expansion.
+sin : Float -> Float
+let sin x =
+  if not (Float.is_finite x) then Float.nan else if x < 0.0 then -sin_nonneg (-x) else sin_nonneg x
+
+/// Computes the cosine of `x` (in radians) via Cody-Waite range reduction and Taylor expansion.
+cos : Float -> Float
+let cos x = if Float.is_finite x then cos_nonneg (Float.abs x) else Float.nan
+
+/// Computes the tangent of `x` (in radians).
+tan : Float -> Float
+let tan x = if Float.is_finite x then sin x / cos x else Float.nan
+
+atan_kernel : Float -> Float
+let atan_kernel v =
+  let v2 = v * v
+  let p1 = 1.0 / 21.0 + v2 * (-1.0 / 23.0 + v2 * (1.0 / 25.0 + v2 * (-1.0 / 27.0)))
+  let p2 = 1.0 / 13.0 + v2 * (-1.0 / 15.0 + v2 * (1.0 / 17.0 + v2 * (-1.0 / 19.0 + v2 * p1)))
+  let p3 = 1.0 / 5.0 + v2 * (-1.0 / 7.0 + v2 * (1.0 / 9.0 + v2 * (-1.0 / 11.0 + v2 * p2)))
+  v * (1.0 + v2 * (-1.0 / 3.0 + v2 * p3))
+
+atan_unit : Float -> Float
+let atan_unit u =
+  if u > tan_pi12 then
+    let v = (u * sqrt3 - 1.0) / (sqrt3 + u)
+    sixth_pi + atan_kernel v
+  else
+    atan_kernel u
+
+atan_nonneg : Float -> Float
+let atan_nonneg x =
+  if x == Float.infinity then
+    half_pi
+  else if x > 1.0 then
+    half_pi - atan_unit (1.0 / x)
+  else
+    atan_unit x
+
+/// Computes the arctangent of `x` in `[-pi/2, pi/2]`.
+atan : Float -> Float
+let atan x =
+  if Float.is_nan x then Float.nan else if x < 0.0 then -atan_nonneg (-x) else atan_nonneg x
+
+atan2_infinite_x : Float -> Float -> Float
+let atan2_infinite_x y x =
+  let neg_x = x < 0.0
+  if y == Float.infinity then
+    if neg_x then 3.0 * quarter_pi else quarter_pi
+  else if y == -Float.infinity then
+    if neg_x then -3.0 * quarter_pi else -quarter_pi
+  else if neg_x then
+    if y < 0.0 then -Float.pi else Float.pi
+  else
+    0.0
+
+atan2_zero_x : Float -> Float
+let atan2_zero_x y = if y > 0.0 then half_pi else if y < 0.0 then -half_pi else 0.0
+
+/// Computes the four-quadrant arctangent of `y / x` in `[-pi, pi]`.
+atan2 : Float -> Float -> Float
+let atan2 y x =
+  if Float.is_nan y || Float.is_nan x then
+    Float.nan
+  else if not (Float.is_finite x) then
+    atan2_infinite_x y x
+  else if x > 0.0 then
+    atan (y / x)
+  else if x < 0.0 then
+    if y >= 0.0 then atan (y / x) + Float.pi else atan (y / x) - Float.pi
+  else
+    atan2_zero_x y
+
+/// Computes the arcsine of `x` in `[-pi/2, pi/2]`, returning `NaN` outside `[-1, 1]`.
+asin : Float -> Float
+let asin x =
+  if Float.is_nan x || x < -1.0 || x > 1.0 then
+    Float.nan
+  else if x == 1.0 then
+    half_pi
+  else if x == -1.0 then
+    -half_pi
+  else
+    atan (x / Float.sqrt ((1.0 - x) * (1.0 + x)))
+
+/// Computes the arccosine of `x` in `[0, pi]`, returning `NaN` outside `[-1, 1]`.
+acos : Float -> Float
+let acos x =
+  if Float.is_nan x || x < -1.0 || x > 1.0 then
+    Float.nan
+  else if x == 1.0 then
+    0.0
+  else if x == -1.0 then
+    Float.pi
+  else
+    2.0 * atan (Float.sqrt ((1.0 - x) / (1.0 + x)))

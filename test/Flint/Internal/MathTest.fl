@@ -1,0 +1,207 @@
+module Flint.Internal.MathTest exposing (tests)
+
+import Flint.Internal.Math as Math
+import Gen
+import Test
+
+eps : Float
+let eps = 1e-12
+
+assert_near : String -> Float -> Float -> Test.Assertion
+let assert_near label expected actual =
+  Test.is_true
+    (label ++ ": expected " ++ show expected ++ ", got " ++ show actual)
+    (Math.approx_eq eps expected actual)
+
+assert_nan : String -> Float -> Test.Assertion
+let assert_nan label actual =
+  Test.is_true (label ++ ": expected NaN, got " ++ show actual) (Float.is_nan actual)
+
+angle_and_helper_tests : List Test.Test
+let angle_and_helper_tests = [
+  Test.test "deg_to_rad and rad_to_deg" (fun () ->
+    Test.all [
+      assert_near "0 deg" 0.0 (Math.deg_to_rad 0.0),
+      assert_near "90 deg" (Float.pi / 2.0) (Math.deg_to_rad 90.0),
+      assert_near "180 deg" Float.pi (Math.deg_to_rad 180.0),
+      assert_near "-90 deg" (-Float.pi / 2.0) (Math.deg_to_rad (-90.0)),
+      assert_near "pi rad" 180.0 (Math.rad_to_deg Float.pi),
+      assert_near "pi/4 rad" 45.0 (Math.rad_to_deg (Float.pi / 4.0)),
+    ]
+  ),
+  Test.test "is_finite and approx_eq" (fun () ->
+    Test.all [
+      Test.equal true (Math.is_finite 0.0),
+      Test.equal true (Math.is_finite (-1e100)),
+      Test.equal false (Math.is_finite Float.nan),
+      Test.equal false (Math.is_finite Float.infinity),
+      Test.equal false (Math.is_finite (-Float.infinity)),
+      Test.equal true (Math.approx_eq 1e-9 1.0 (1.0 + 5e-10)),
+      Test.equal false (Math.approx_eq 1e-9 1.0 (1.0 + 2e-9)),
+      Test.equal false (Math.approx_eq 1e-9 Float.nan Float.nan),
+      Test.equal false (Math.approx_eq (-1e-9) 1.0 1.0),
+      Test.equal true (Math.approx_eq 0.0 Float.infinity Float.infinity),
+    ]
+  ),
+  Test.test "clamp_float and mod_pos" (fun () ->
+    Test.all [
+      Test.equal 0.0 (Math.clamp_float 0.0 1.0 (-0.5)),
+      Test.equal 0.5 (Math.clamp_float 0.0 1.0 0.5),
+      Test.equal 1.0 (Math.clamp_float 0.0 1.0 1.5),
+      assert_nan "clamp NaN" (Math.clamp_float 0.0 1.0 Float.nan),
+      assert_near "mod_pos 360 370" 10.0 (Math.mod_pos 360.0 370.0),
+      assert_near "mod_pos 360 -10" 350.0 (Math.mod_pos 360.0 (-10.0)),
+      assert_near "mod_pos 360 360" 0.0 (Math.mod_pos 360.0 360.0),
+      Test.equal 0.0 (Math.mod_pos 360.0 (-1e-17)),
+      assert_nan "mod_pos non-positive modulus" (Math.mod_pos 0.0 5.0),
+      assert_nan "mod_pos NaN" (Math.mod_pos 360.0 Float.nan),
+    ]
+  ),
+]
+
+sin_cos_tan_tests : List Test.Test
+let sin_cos_tan_tests =
+  let half_sqrt2 = Float.sqrt 2.0 / 2.0
+  let half_sqrt3 = Float.sqrt 3.0 / 2.0
+  [
+    Test.test "sin at landmark angles" (fun () ->
+      Test.all [
+        assert_near "sin 0" 0.0 (Math.sin 0.0),
+        assert_near "sin pi/6" 0.5 (Math.sin (Float.pi / 6.0)),
+        assert_near "sin pi/4" half_sqrt2 (Math.sin (Float.pi / 4.0)),
+        assert_near "sin pi/3" half_sqrt3 (Math.sin (Float.pi / 3.0)),
+        assert_near "sin pi/2" 1.0 (Math.sin (Float.pi / 2.0)),
+        assert_near "sin pi" 0.0 (Math.sin Float.pi),
+        assert_near "sin -pi/2" (-1.0) (Math.sin (-Float.pi / 2.0)),
+        assert_near "sin 2pi" 0.0 (Math.sin (2.0 * Float.pi)),
+      ]
+    ),
+    Test.test "cos at landmark angles" (fun () ->
+      Test.all [
+        assert_near "cos 0" 1.0 (Math.cos 0.0),
+        assert_near "cos pi/6" half_sqrt3 (Math.cos (Float.pi / 6.0)),
+        assert_near "cos pi/4" half_sqrt2 (Math.cos (Float.pi / 4.0)),
+        assert_near "cos pi/3" 0.5 (Math.cos (Float.pi / 3.0)),
+        assert_near "cos pi/2" 0.0 (Math.cos (Float.pi / 2.0)),
+        assert_near "cos pi" (-1.0) (Math.cos Float.pi),
+        assert_near "cos -pi/2" 0.0 (Math.cos (-Float.pi / 2.0)),
+      ]
+    ),
+    Test.test "tan and non-finite inputs" (fun () ->
+      Test.all [
+        assert_near "tan 0" 0.0 (Math.tan 0.0),
+        assert_near "tan pi/4" 1.0 (Math.tan (Float.pi / 4.0)),
+        assert_near "tan -pi/4" (-1.0) (Math.tan (-Float.pi / 4.0)),
+        assert_near "tan pi/3" (Float.sqrt 3.0) (Math.tan (Float.pi / 3.0)),
+        assert_nan "sin NaN" (Math.sin Float.nan),
+        assert_nan "sin Inf" (Math.sin Float.infinity),
+        assert_nan "cos -Inf" (Math.cos (-Float.infinity)),
+        assert_nan "tan Inf" (Math.tan Float.infinity),
+      ]
+    ),
+  ]
+
+inverse_trig_tests : List Test.Test
+let inverse_trig_tests = [
+  Test.test "atan landmarks and infinities" (fun () ->
+    Test.all [
+      assert_near "atan 0" 0.0 (Math.atan 0.0),
+      assert_near "atan 1" (Float.pi / 4.0) (Math.atan 1.0),
+      assert_near "atan -1" (-Float.pi / 4.0) (Math.atan (-1.0)),
+      assert_near "atan sqrt(3)" (Float.pi / 3.0) (Math.atan (Float.sqrt 3.0)),
+      assert_near "atan +Inf" (Float.pi / 2.0) (Math.atan Float.infinity),
+      assert_near "atan -Inf" (-Float.pi / 2.0) (Math.atan (-Float.infinity)),
+      assert_nan "atan NaN" (Math.atan Float.nan),
+    ]
+  ),
+  Test.test "atan2 across all four quadrants and axes" (fun () ->
+    Test.all [
+      assert_near "Q1" (Float.pi / 4.0) (Math.atan2 1.0 1.0),
+      assert_near "Q2" (3.0 * Float.pi / 4.0) (Math.atan2 1.0 (-1.0)),
+      assert_near "Q3" (-3.0 * Float.pi / 4.0) (Math.atan2 (-1.0) (-1.0)),
+      assert_near "Q4" (-Float.pi / 4.0) (Math.atan2 (-1.0) 1.0),
+      assert_near "+x axis" 0.0 (Math.atan2 0.0 1.0),
+      assert_near "+y axis" (Float.pi / 2.0) (Math.atan2 1.0 0.0),
+      assert_near "-x axis" Float.pi (Math.atan2 0.0 (-1.0)),
+      assert_near "-y axis" (-Float.pi / 2.0) (Math.atan2 (-1.0) 0.0),
+      assert_near "origin" 0.0 (Math.atan2 0.0 0.0),
+      assert_near "+Inf/+Inf" (Float.pi / 4.0) (Math.atan2 Float.infinity Float.infinity),
+      assert_near
+        "-Inf/-Inf"
+        (-3.0 * Float.pi / 4.0)
+        (Math.atan2 (-Float.infinity) (-Float.infinity)),
+      assert_nan "atan2 NaN" (Math.atan2 Float.nan 1.0),
+    ]
+  ),
+  Test.test "asin and acos values and domain bounds" (fun () ->
+    Test.all [
+      assert_near "asin -1" (-Float.pi / 2.0) (Math.asin (-1.0)),
+      assert_near "asin -0.5" (-Float.pi / 6.0) (Math.asin (-0.5)),
+      assert_near "asin 0" 0.0 (Math.asin 0.0),
+      assert_near "asin 0.5" (Float.pi / 6.0) (Math.asin 0.5),
+      assert_near "asin 1" (Float.pi / 2.0) (Math.asin 1.0),
+      assert_nan "asin > 1" (Math.asin 1.0001),
+      assert_nan "asin < -1" (Math.asin (-1.0001)),
+      assert_nan "asin NaN" (Math.asin Float.nan),
+      assert_near "acos 1" 0.0 (Math.acos 1.0),
+      assert_near "acos 0.5" (Float.pi / 3.0) (Math.acos 0.5),
+      assert_near "acos 0" (Float.pi / 2.0) (Math.acos 0.0),
+      assert_near "acos -0.5" (2.0 * Float.pi / 3.0) (Math.acos (-0.5)),
+      assert_near "acos -1" Float.pi (Math.acos (-1.0)),
+      assert_nan "acos > 1" (Math.acos 1.0001),
+      assert_nan "acos < -1" (Math.acos (-1.0001)),
+      assert_nan "acos NaN" (Math.acos Float.nan),
+    ]
+  ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "Pythagorean identity sin^2(x) + cos^2(x) = 1"
+    (Gen.number (-1000.0) 1000.0)
+    (fun x ->
+      let s = Math.sin x
+      let c = Math.cos x
+      assert_near "sin^2 + cos^2" 1.0 (s * s + c * c)
+    ),
+  Test.property "sin is odd: sin(-x) == -sin(x)" (Gen.number (-1000.0) 1000.0) (fun x ->
+    Test.equal (-Math.sin x) (Math.sin (-x))
+  ),
+  Test.property "cos is even: cos(-x) == cos(x)" (Gen.number (-1000.0) 1000.0) (fun x ->
+    Test.equal (Math.cos x) (Math.cos (-x))
+  ),
+  Test.property
+    "asin(sin(x)) = x on [-pi/2, pi/2]"
+    (Gen.number (-Float.pi / 2.0) (Float.pi / 2.0))
+    (fun x -> assert_near "asin(sin(x))" x (Math.asin (Math.sin x))),
+  Test.property "acos(cos(x)) = x on [0, pi]" (Gen.number 0.0 Float.pi) (fun x ->
+    assert_near "acos(cos(x))" x (Math.acos (Math.cos x))
+  ),
+  Test.property
+    "atan2(sin(x), cos(x)) = x on (-pi, pi)"
+    (Gen.number (-Float.pi + 1e-6) (Float.pi - 1e-6))
+    (fun x -> assert_near "atan2(sin, cos)" x (Math.atan2 (Math.sin x) (Math.cos x))),
+  Test.property "deg_to_rad and rad_to_deg round-trip" (Gen.number (-10000.0) 10000.0) (fun d ->
+    let actual = Math.rad_to_deg (Math.deg_to_rad d)
+    let tol = eps * Float.max 1.0 (Float.abs d)
+    Test.is_true
+      ("deg round-trip: expected " ++ show d ++ ", got " ++ show actual)
+      (Math.approx_eq tol d actual)
+  ),
+  Test.property
+    "mod_pos always falls in [0, modulus)"
+    (Gen.pair (Gen.number 0.1 1000.0) (Gen.number (-10000.0) 10000.0))
+    (fun (m, x) ->
+      let r = Math.mod_pos m x
+      Test.is_true "0 <= r < m" (r >= 0.0 && r < m)
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "angles and helpers" angle_and_helper_tests,
+  Test.group "sin, cos, tan" sin_cos_tan_tests,
+  Test.group "inverse trig" inverse_trig_tests,
+  Test.group "properties" property_tests,
+]

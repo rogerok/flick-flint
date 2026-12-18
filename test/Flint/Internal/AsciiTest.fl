@@ -1,0 +1,192 @@
+module Flint.Internal.AsciiTest exposing (tests)
+
+import Flint.Internal.Ascii as Ascii
+import Gen
+import Test
+
+check_bool : String -> Bool -> Bool -> Test.Assertion
+let check_bool label expected actual =
+  Test.is_true
+    (label ++ ": expected " ++ show expected ++ ", got " ++ show actual)
+    (expected == actual)
+
+decode_hex_byte : String -> Option Int
+let decode_hex_byte s =
+  match String.chars s with
+  | [hi, lo] ->
+    let Some h = Ascii.hex_digit_value hi else None
+    let Some l = Ascii.hex_digit_value lo else None
+    Some (h * 16 + l)
+  | _ -> None
+
+code_point_tests : List Test.Test
+let code_point_tests = [
+  Test.test "single ASCII and Unicode characters" (fun () ->
+    Test.all [
+      Test.equal (Some 97) (Ascii.code_point "a"),
+      Test.equal (Some 48) (Ascii.code_point "0"),
+      Test.equal (Some 233) (Ascii.code_point "é"),
+      Test.equal (Some 0x1F600) (Ascii.code_point "😀"),
+    ]
+  ),
+  Test.test "empty and multi-character strings return None" (fun () ->
+    Test.all [
+      Test.equal None (Ascii.code_point ""),
+      Test.equal None (Ascii.code_point "ab"),
+      Test.equal None (Ascii.code_point "😀a"),
+      Test.equal None (Ascii.code_point "a😀"),
+    ]
+  ),
+]
+
+classification_tests : List Test.Test
+let classification_tests = [
+  Test.test "digits and digit_value" (fun () ->
+    Test.all [
+      check_bool "0" true (Ascii.is_digit "0"),
+      check_bool "9" true (Ascii.is_digit "9"),
+      check_bool "/" false (Ascii.is_digit "/"),
+      check_bool ":" false (Ascii.is_digit ":"),
+      check_bool "empty" false (Ascii.is_digit ""),
+      check_bool "multi" false (Ascii.is_digit "12"),
+      Test.equal (Some 0) (Ascii.digit_value "0"),
+      Test.equal (Some 7) (Ascii.digit_value "7"),
+      Test.equal (Some 9) (Ascii.digit_value "9"),
+      Test.equal None (Ascii.digit_value "a"),
+      Test.equal None (Ascii.digit_value "10"),
+    ]
+  ),
+  Test.test "letters and alnum boundaries" (fun () ->
+    Test.all [
+      check_bool "lower a" true (Ascii.is_lower "a"),
+      check_bool "lower z" true (Ascii.is_lower "z"),
+      check_bool "lower `" false (Ascii.is_lower "`"),
+      check_bool "lower {" false (Ascii.is_lower "{"),
+      check_bool "upper A" true (Ascii.is_upper "A"),
+      check_bool "upper Z" true (Ascii.is_upper "Z"),
+      check_bool "upper @" false (Ascii.is_upper "@"),
+      check_bool "upper [" false (Ascii.is_upper "["),
+      check_bool "alpha A" true (Ascii.is_alpha "A"),
+      check_bool "alpha z" true (Ascii.is_alpha "z"),
+      check_bool "alpha 5" false (Ascii.is_alpha "5"),
+      check_bool "alnum 5" true (Ascii.is_alnum "5"),
+      check_bool "alnum _" false (Ascii.is_alnum "_"),
+    ]
+  ),
+  Test.test "hex digits and hex_digit_value" (fun () ->
+    Test.all [
+      check_bool "hex 0" true (Ascii.is_hex_digit "0"),
+      check_bool "hex 9" true (Ascii.is_hex_digit "9"),
+      check_bool "hex a" true (Ascii.is_hex_digit "a"),
+      check_bool "hex f" true (Ascii.is_hex_digit "f"),
+      check_bool "hex A" true (Ascii.is_hex_digit "A"),
+      check_bool "hex F" true (Ascii.is_hex_digit "F"),
+      check_bool "hex g" false (Ascii.is_hex_digit "g"),
+      check_bool "hex G" false (Ascii.is_hex_digit "G"),
+      check_bool "hex ff" false (Ascii.is_hex_digit "ff"),
+      Test.equal (Some 0) (Ascii.hex_digit_value "0"),
+      Test.equal (Some 10) (Ascii.hex_digit_value "a"),
+      Test.equal (Some 15) (Ascii.hex_digit_value "F"),
+      Test.equal None (Ascii.hex_digit_value "g"),
+    ]
+  ),
+  Test.test "whitespace, printable, and is_ascii" (fun () ->
+    Test.all [
+      check_bool "space" true (Ascii.is_whitespace " "),
+      check_bool "tab" true (Ascii.is_whitespace "\t"),
+      check_bool "lf" true (Ascii.is_whitespace "\n"),
+      check_bool "cr" true (Ascii.is_whitespace "\r"),
+      check_bool "vt" true (Ascii.is_whitespace "\u{0B}"),
+      check_bool "ff" true (Ascii.is_whitespace "\u{0C}"),
+      check_bool "nbsp" false (Ascii.is_whitespace "\u{A0}"),
+      check_bool "printable space" true (Ascii.is_printable " "),
+      check_bool "printable tilde" true (Ascii.is_printable "~"),
+      check_bool "non-printable unit sep" false (Ascii.is_printable "\u{1F}"),
+      check_bool "non-printable del" false (Ascii.is_printable "\u{7F}"),
+      check_bool "ascii empty" true (Ascii.is_ascii ""),
+      check_bool "ascii text" true (Ascii.is_ascii "Hello, 0123!~\u{00}\u{7F}"),
+      check_bool "non-ascii latin" false (Ascii.is_ascii "café"),
+      check_bool "non-ascii emoji" false (Ascii.is_ascii "hi 😀"),
+    ]
+  ),
+]
+
+formatting_tests : List Test.Test
+let formatting_tests = [
+  Test.test "to_hex_byte formats low 8 bits" (fun () ->
+    Test.all [
+      Test.equal "00" (Ascii.to_hex_byte 0),
+      Test.equal "01" (Ascii.to_hex_byte 1),
+      Test.equal "0a" (Ascii.to_hex_byte 10),
+      Test.equal "0f" (Ascii.to_hex_byte 15),
+      Test.equal "10" (Ascii.to_hex_byte 16),
+      Test.equal "ab" (Ascii.to_hex_byte 171),
+      Test.equal "ff" (Ascii.to_hex_byte 255),
+      Test.equal "00" (Ascii.to_hex_byte 256),
+      Test.equal "ff" (Ascii.to_hex_byte (-1)),
+    ]
+  ),
+  Test.test "pad_zero_left pads up to width" (fun () ->
+    Test.all [
+      Test.equal "0042" (Ascii.pad_zero_left 4 "42"),
+      Test.equal "05" (Ascii.pad_zero_left 2 "5"),
+      Test.equal "123" (Ascii.pad_zero_left 2 "123"),
+      Test.equal "000" (Ascii.pad_zero_left 3 ""),
+      Test.equal "5" (Ascii.pad_zero_left 0 "5"),
+      Test.equal "5" (Ascii.pad_zero_left (-4) "5"),
+    ]
+  ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property "to_hex_byte round-trips through hex_digit_value" (Gen.int (-1000) 1000) (fun n ->
+    let hex = Ascii.to_hex_byte n
+    let expected = Int.bit_and n 0xFF
+    Test.all [
+      Test.equal 2 (String.length hex),
+      Test.equal (Some expected) (decode_hex_byte hex),
+      Test.is_true "all hex digits" (List.all Ascii.is_hex_digit (String.chars hex)),
+    ]
+  ),
+  Test.property
+    "pad_zero_left preserves suffix and reaches target width"
+    (Gen.pair (Gen.int 0 20) (Gen.string 12))
+    (fun (width, text) ->
+      let padded = Ascii.pad_zero_left width text
+      let expected_len = Int.max width (String.length text)
+      Test.all [
+        Test.equal expected_len (String.length padded),
+        Test.is_true "ends with original" (String.ends_with text padded),
+      ]
+    ),
+  Test.property
+    "classification predicates are consistent on ASCII strings"
+    (Gen.string 32)
+    (fun s ->
+      let chars = String.chars s
+      let alpha_ok =
+        List.all (fun ch -> Ascii.is_alpha ch == (Ascii.is_lower ch || Ascii.is_upper ch)) chars
+      let alnum_ok =
+        List.all (fun ch -> Ascii.is_alnum ch == (Ascii.is_alpha ch || Ascii.is_digit ch)) chars
+      let digit_hex_ok =
+        List.all
+          (fun ch -> not (Ascii.is_digit ch) || Ascii.digit_value ch == Ascii.hex_digit_value ch)
+          chars
+      Test.all [
+        Test.is_true "generated string is ASCII" (Ascii.is_ascii s),
+        Test.is_true "all chars printable" (List.all Ascii.is_printable chars),
+        Test.is_true "alpha == lower || upper" alpha_ok,
+        Test.is_true "alnum == alpha || digit" alnum_ok,
+        Test.is_true "digit_value agrees with hex_digit_value" digit_hex_ok,
+      ]
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "code_point" code_point_tests,
+  Test.group "classification" classification_tests,
+  Test.group "formatting" formatting_tests,
+  Test.group "properties" property_tests,
+]

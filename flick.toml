@@ -1,0 +1,29 @@
+schema-version = 1
+
+[package]
+name = "flick-flint"
+version = "0.1.0"
+flick = ">=0.3, <0.4"
+
+[project]
+kind = "lib"
+source-dir = "src"
+test-dir = "test"
+
+# Zero third-party dependencies: relies solely on Flick's implicit `std` 0.3 package (pinned in `flick.lock`).
+[dependencies]
+
+[build]
+out-dir = "dist"
+target = "vm"
+
+[tools]
+"flick/go" = ["go"]
+"flick/js" = ["pnpm"]
+
+[scripts]
+lint = ["flick fmt --check", "flick check --warnings-as-errors"]
+test-vm = "flick test --forbid-only --target vm"
+test-go = "flick test --forbid-only --target go"
+test-js = "flick test --forbid-only --target js"
+ci = ["@lint", "@test-vm", "@test-go", "@test-js"]

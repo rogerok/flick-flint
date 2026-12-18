@@ -1,0 +1,12 @@
+{
+  "name": "flick-flint",
+  "version": "0.1.0",
+  "description": "Pure-Flick domain-typed standard-library companion.",
+  "license": "MIT",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.16.1",
+  "dependencies": {
+    "@flick-lang/runtime": "0.3.0"
+  }
+}

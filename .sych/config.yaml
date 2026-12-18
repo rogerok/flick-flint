@@ -1,0 +1,13 @@
+schema_version: 1
+
+review:
+  language: en
+  profiles:
+    - correctness
+    - project_rules
+    - nitpicks
+    - security
+
+policy:
+  source: target_tip
+  rules_file: ".sych/rules.yaml"

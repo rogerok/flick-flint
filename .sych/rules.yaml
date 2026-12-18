@@ -1,0 +1,138 @@
+schema_version: 1
+
+rules:
+  - id: FLINT-01
+    version: 1
+    owner: "flick-flint"
+    title: "Pure Flick with zero foreign declarations and only std dependency"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "src/**/*.fl"
+        - "test/**/*.fl"
+        - "flick.toml"
+    statement: "Library sources and tests must contain zero `foreign` declarations and `flick.toml` must not add dependencies beyond Flick `std`."
+    rationale: "Keeping `flick-flint` 100% pure Flick with no external dependencies preserves deterministic portability across `vm`, `js`, and `go` targets (ADR-0001, ADR-0003, ADR-0006)."
+    contract_refs:
+      - ".sych/contracts/library-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+        - static
+      criteria:
+        - "No `foreign` keyword declarations appear in `src/` or `test/`."
+        - "`flick.toml` introduces no third-party or foreign-binding dependencies beyond Flick `std`."
+
+  - id: FLINT-02
+    version: 1
+    owner: "flick-flint"
+    title: "No weakened lint configuration and no let assert"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "flick.toml"
+        - "src/**/*.fl"
+        - "test/**/*.fl"
+    statement: "Do not weaken `[lint]` settings in `flick.toml` (no `allow`, no `no-let-assert = false`, no loosened thresholds) and never use `let assert` in Flick code."
+    rationale: "Strict compiler checks and exhaustive pattern matching prevent silent defects and keep modules maintainable across all targets."
+    contract_refs:
+      - ".sych/contracts/library-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+        - static
+      criteria:
+        - "`flick.toml` contains no lint suppressions (`allow`), no `no-let-assert = false`, and no loosened thresholds."
+        - "No `let assert` expression appears in `src/` or `test/`."
+
+  - id: FLINT-03
+    version: 1
+    owner: "flick-flint"
+    title: "Opaque invariant-bearing domain types with Result-returning parse"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "src/**/*.fl"
+    statement: "Invariant-bearing domain types must be declared `opaque` with explicit `parse -> Result <DomainError> T` constructors (never `refined type`, never raw tuples or untyped strings)."
+    rationale: "Opaque ADTs compile across `js`, `vm`, and `go` without `FLICK-P012` errors and enforce invariants at construction with structured domain errors (ADR-0002)."
+    contract_refs:
+      - ".sych/contracts/library-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+        - static
+      criteria:
+        - "Every invariant-bearing domain type is declared `opaque` and hides its constructors."
+        - "Construction goes through `parse` (or smart constructors) returning `Result <DomainError> T`, with no `refined type`."
+
+  - id: FLINT-04
+    version: 1
+    owner: "flick-flint"
+    title: "Do not duplicate Flick std or official http functionality"
+    kind: invariant
+    required: true
+    severity_on_violation: high
+    applies_to:
+      paths:
+        - "src/**/*.fl"
+    statement: "Do not duplicate domains or utilities already provided by Flick `std` or official `http` packages (including `std.DateTime`, `Duration`, `Cron`, `ByteSize`, `Net`, `Path`, `Markdown`, `Redacted`, `Jwt`, `Crypto`, `Http.*`, `String.*_case`)."
+    rationale: "Avoiding parallel incompatible APIs keeps `flick-flint` focused and cohesive alongside Flick 0.3 `std` (ADR-0003)."
+    contract_refs:
+      - ".sych/contracts/library-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+        - contract
+      criteria:
+        - "Added public modules and functions complement rather than reimplement `std` or official `http` capabilities (per ADR-0003)."
+
+  - id: FLINT-05
+    version: 1
+    owner: "flick-flint"
+    title: "Public domain modules ship with unit tests, property tests, and doc examples"
+    kind: invariant
+    required: true
+    severity_on_violation: medium
+    applies_to:
+      paths:
+        - "src/Flint/*.fl"
+        - "test/Flint/**/*.fl"
+    statement: "Every public domain module must include unit tests, `Test.property` invariant tests, and `///` doc-comments with checkable Flick examples."
+    rationale: "Domain libraries rely on executable specifications, randomized property laws, and verified examples to remain trustworthy across all backends."
+    contract_refs:
+      - ".sych/contracts/library-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+        - test
+      criteria:
+        - "Each public domain module under `src/Flint/` has unit tests and `Test.property` invariant tests."
+        - "Public modules, types, and functions carry `///` doc-comments with checkable Flick examples."
+
+  - id: FLINT-06
+    version: 1
+    owner: "flick-flint"
+    title: "Align public naming with GLOSSARY.md and avoid forbidden synonyms"
+    kind: preference
+    required: false
+    severity_on_violation: low
+    applies_to:
+      paths:
+        - "src/**/*.fl"
+        - "GLOSSARY.md"
+    statement: "Public module, type, and function names should align with `GLOSSARY.md` and avoid terms listed under `_Avoid_`."
+    rationale: "Consistent ubiquitous language keeps APIs predictable and self-documenting across domains."
+    contract_refs:
+      - ".sych/contracts/library-invariants.md"
+    acceptance:
+      evidence_kinds:
+        - source
+        - contract
+      criteria:
+        - "Public module, type, and function names match canonical terms in `GLOSSARY.md` and avoid `_Avoid_` synonyms."
