@@ -100,14 +100,24 @@ let core_and_instance_tests = [
       ]
     )
   ),
-  Test.test "add and sub saturate extreme overflow to keep Quantity finite" (fun () ->
+  Test.test "add, sub, and to_scaled saturate extreme overflow to keep results finite" (fun () ->
     expect_ok "huge" (Length.meters 1e308) (fun huge ->
+      let max_finite = 1.7976931348623157e308
+      let neg_huge = Units.negate huge
       let summed = Units.add huge huge
-      let diffed = Units.sub (Units.negate huge) huge
+      let diffed = Units.sub neg_huge huge
+      let mm_pos = Length.to_millimeters huge
+      let mm_neg = Length.to_millimeters neg_huge
       Test.all [
         Test.is_true "sum stays finite" (Float.is_finite (Length.to_meters summed)),
+        Test.equal max_finite (Length.to_meters summed),
         Test.is_true "diff stays finite" (Float.is_finite (Length.to_meters diffed)),
+        Test.equal (-max_finite) (Length.to_meters diffed),
         Test.equal Units.zero (Units.sub summed summed),
+        Test.is_true "to_millimeters positive overflow stays finite" (Float.is_finite mm_pos),
+        Test.equal max_finite mm_pos,
+        Test.is_true "to_millimeters negative overflow stays finite" (Float.is_finite mm_neg),
+        Test.equal (-max_finite) mm_neg,
       ]
     )
   ),
@@ -231,24 +241,26 @@ speed_and_angle_tests : List Test.Test
 let speed_and_angle_tests = [
   Test.test "Speed exact known conversions" (fun () ->
     expect_ok "kmh" (Speed.kilometers_per_hour 3.6) (fun kmh ->
-      expect_ok "mph" (Speed.miles_per_hour 1.0) (fun mph ->
-        expect_ok "kn" (Speed.knots 1.0) (fun kn ->
-          expect_ok "fps" (Speed.feet_per_second 1.0) (fun fps ->
-            Test.all [
-              Test.is_true
-                "3.6 km/h == 1 m/s"
-                (Math.approx_eq 1e-12 1.0 (Speed.to_meters_per_second kmh)),
-              Test.is_true
-                "1 mph == 0.44704 m/s"
-                (Math.approx_eq 1e-12 0.44704 (Speed.to_meters_per_second mph)),
-              Test.is_true
-                "1 kn == 1.852 km/h"
-                (Math.approx_eq 1e-12 1.852 (Speed.to_kilometers_per_hour kn)),
-              Test.equal 0.3048 (Speed.to_meters_per_second fps),
-              Test.is_true
-                "1 m/s -> km/h"
-                (Math.approx_eq 1e-12 3.6 (Speed.to_kilometers_per_hour kmh)),
-            ]
+      expect_ok "mps" (Speed.meters_per_second 1.0) (fun mps ->
+        expect_ok "mph" (Speed.miles_per_hour 1.0) (fun mph ->
+          expect_ok "kn" (Speed.knots 1.0) (fun kn ->
+            expect_ok "fps" (Speed.feet_per_second 1.0) (fun fps ->
+              Test.all [
+                Test.is_true
+                  "3.6 km/h == 1 m/s"
+                  (Math.approx_eq 1e-12 1.0 (Speed.to_meters_per_second kmh)),
+                Test.is_true
+                  "1 mph == 0.44704 m/s"
+                  (Math.approx_eq 1e-12 0.44704 (Speed.to_meters_per_second mph)),
+                Test.is_true
+                  "1 kn == 1.852 km/h"
+                  (Math.approx_eq 1e-12 1.852 (Speed.to_kilometers_per_hour kn)),
+                Test.equal 0.3048 (Speed.to_meters_per_second fps),
+                Test.is_true
+                  "1 m/s -> km/h"
+                  (Math.approx_eq 1e-12 3.6 (Speed.to_kilometers_per_hour mps)),
+              ]
+            )
           )
         )
       )
@@ -395,12 +407,15 @@ let property_tests = [
     (fun km ->
       expect_ok "km" (Length.kilometers km) (fun q ->
         expect_ok "via_miles" (Length.miles (Length.to_miles q)) (fun q_mi ->
-          expect_ok "via_nmi" (Length.nautical_miles (Length.to_nautical_miles q)) (fun q_nmi ->
-            let tol = Float.max 1e-9 (Float.abs km * 1e-11)
-            Test.all [
-              Test.is_true "km -> mi -> km" (Math.approx_eq tol km (Length.to_kilometers q_mi)),
-              Test.is_true "km -> nmi -> km" (Math.approx_eq tol km (Length.to_kilometers q_nmi)),
-            ]
+          expect_ok "via_inches" (Length.inches (Length.to_inches q)) (fun q_in ->
+            expect_ok "via_nmi" (Length.nautical_miles (Length.to_nautical_miles q)) (fun q_nmi ->
+              let tol = Float.max 1e-9 (Float.abs km * 1e-11)
+              Test.all [
+                Test.is_true "km -> mi -> km" (Math.approx_eq tol km (Length.to_kilometers q_mi)),
+                Test.is_true "km -> in -> km" (Math.approx_eq tol km (Length.to_kilometers q_in)),
+                Test.is_true "km -> nmi -> km" (Math.approx_eq tol km (Length.to_kilometers q_nmi)),
+              ]
+            )
           )
         )
       )
@@ -438,16 +453,23 @@ let property_tests = [
       )
     ),
   Test.property
-    "Angle.normalize_positive is in [0, 2*pi) and idempotent"
+    "Angle.normalize_positive is in [0, 2*pi), congruent mod 2*pi, and idempotent"
     (Gen.number (-1e5) 1e5)
     (fun deg ->
       expect_ok "deg" (Angle.degrees deg) (fun a ->
         let norm = Angle.normalize_positive a
         let norm2 = Angle.normalize_positive norm
+        let raw_rad = Angle.to_radians a
         let rad = Angle.to_radians norm
+        let two_pi = 2.0 * Float.pi
+        let turns_diff = (raw_rad - rad) / two_pi
+        let nearest_turn = Float.floor (turns_diff + 0.5)
         Test.all [
           Test.is_true "rad >= 0" (rad >= 0.0),
-          Test.is_true "rad < 2*pi" (rad < 2.0 * Float.pi),
+          Test.is_true "rad < 2*pi" (rad < two_pi),
+          Test.is_true "congruent mod 2*pi" (Math.approx_eq 1e-9 turns_diff nearest_turn),
+          Test.is_true "sin preserved" (Math.approx_eq 1e-6 (Math.sin raw_rad) (Math.sin rad)),
+          Test.is_true "cos preserved" (Math.approx_eq 1e-6 (Math.cos raw_rad) (Math.cos rad)),
           Test.is_true "idempotent" (Units.approx_eq 1e-12 norm norm2),
         ]
       )

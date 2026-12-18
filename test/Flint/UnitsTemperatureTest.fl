@@ -84,6 +84,25 @@ let reference_point_tests = [
       expect_ok "f 1e308" (Temperature.fahrenheit 1e308) (fun hot ->
         Test.is_true "f 1e308 finite positive K" (Temperature.to_kelvin hot > 0.0)
       ),
+      expect_ok "k 2e307" (Temperature.kelvin 2e307) (fun large_k ->
+        let large_f = Temperature.to_fahrenheit large_k
+        Test.all [
+          Test.is_true "k 2e307 -> F stays finite" (Float.is_finite large_f),
+          Test.is_true "k 2e307 -> F ~ 3.6e307" (Math.approx_eq 1e294 3.6e307 large_f),
+          expect_ok "roundtrip large_f" (Temperature.fahrenheit large_f) (fun back_k ->
+            Test.is_true
+              "k 2e307 -> F -> K round-trips"
+              (Math.approx_eq 1e294 2e307 (Temperature.to_kelvin back_k))
+          ),
+        ]
+      ),
+      expect_ok "k 1.5e308" (Temperature.kelvin 1.5e308) (fun max_k ->
+        let sat_f = Temperature.to_fahrenheit max_k
+        Test.all [
+          Test.is_true "k 1.5e308 -> F saturates finite" (Float.is_finite sat_f),
+          Test.equal 1.7976931348623157e308 sat_f,
+        ]
+      ),
       Test.equal (Err Units.NonFiniteValue) (Temperature.kelvin Float.nan),
       Test.equal (Err Units.NonFiniteValue) (Temperature.kelvin Float.infinity),
       Test.equal (Err Units.NonFiniteValue) (Temperature.celsius (-Float.infinity)),
@@ -126,6 +145,52 @@ let delta_and_affine_tests = [
               expect_ok "df -5e307" (Temperature.delta_fahrenheit (-5e307)) (fun huge_neg ->
                 Test.is_true "delta_f -5e307 < 0" (Temperature.delta_to_kelvin huge_neg < 0.0)
               ),
+              expect_ok "dk 2e307" (Temperature.delta_kelvin 2e307) (fun large_dk ->
+                let large_df = Temperature.delta_to_fahrenheit large_dk
+                Test.all [
+                  Test.is_true "dk 2e307 -> dF stays finite" (Float.is_finite large_df),
+                  Test.is_true "dk 2e307 -> dF ~ 3.6e307" (Math.approx_eq 1e294 3.6e307 large_df),
+                  expect_ok
+                    "roundtrip large_df"
+                    (Temperature.delta_fahrenheit large_df)
+                    (fun back ->
+                      Test.is_true
+                        "dk 2e307 -> dF -> dK round-trips"
+                        (Math.approx_eq 1e294 2e307 (Temperature.delta_to_kelvin back))
+                    ),
+                ]
+              ),
+              expect_ok "dk -2e307" (Temperature.delta_kelvin (-2e307)) (fun neg_large_dk ->
+                let neg_large_df = Temperature.delta_to_fahrenheit neg_large_dk
+                Test.all [
+                  Test.is_true "dk -2e307 -> dF stays finite" (Float.is_finite neg_large_df),
+                  Test.is_true
+                    "dk -2e307 -> dF ~ -3.6e307"
+                    (Math.approx_eq 1e294 (-3.6e307) neg_large_df),
+                  expect_ok
+                    "roundtrip neg_large_df"
+                    (Temperature.delta_fahrenheit neg_large_df)
+                    (fun back ->
+                      Test.is_true
+                        "dk -2e307 -> dF -> dK round-trips"
+                        (Math.approx_eq 1e294 (-2e307) (Temperature.delta_to_kelvin back))
+                    ),
+                ]
+              ),
+              expect_ok "dk 1.5e308" (Temperature.delta_kelvin 1.5e308) (fun sat_dk ->
+                let sat_df = Temperature.delta_to_fahrenheit sat_dk
+                Test.all [
+                  Test.is_true "dk 1.5e308 -> dF saturates finite" (Float.is_finite sat_df),
+                  Test.equal 1.7976931348623157e308 sat_df,
+                ]
+              ),
+              expect_ok "dk -1.5e308" (Temperature.delta_kelvin (-1.5e308)) (fun neg_sat_dk ->
+                let neg_sat_df = Temperature.delta_to_fahrenheit neg_sat_dk
+                Test.all [
+                  Test.is_true "dk -1.5e308 -> dF saturates finite" (Float.is_finite neg_sat_df),
+                  Test.equal (-1.7976931348623157e308) neg_sat_df,
+                ]
+              ),
             ]
           )
         )
@@ -140,24 +205,35 @@ let delta_and_affine_tests = [
         expect_ok "huge_drop" (Temperature.delta_kelvin (-500.0)) (fun huge_drop ->
           expect_ok "huge_temp" (Temperature.kelvin 1e308) (fun huge_temp ->
             expect_ok "huge_rise" (Temperature.delta_kelvin 1e308) (fun huge_rise ->
-              Test.all [
-                Test.equal 100.0 (Temperature.delta_to_celsius span),
-                Test.equal 180.0 (Temperature.delta_to_fahrenheit span),
-                Test.equal (Ok hot) (Temperature.add_delta span cold),
-                Test.equal (Ok cold) (Temperature.add_delta drop hot),
-                expect_below_zero "below absolute zero" (Temperature.add_delta huge_drop cold),
-                Test.equal (Err Units.NonFiniteValue) (Temperature.add_delta huge_rise huge_temp),
-                Test.equal LT (compare cold hot),
-                Test.equal GT (compare hot cold),
-                Test.equal EQ (compare cold cold),
-                Test.equal (hash cold) (hash cold),
-                Test.equal "Temperature(273.15 K)" (show cold),
-                Test.equal "273.15 K" (display cold),
-                Test.equal LT (compare drop span),
-                Test.equal (hash span) (hash span),
-                Test.equal "TemperatureDelta(100 K)" (show span),
-                Test.equal "100 K" (display span),
-              ]
+              expect_ok "cold_k" (Temperature.kelvin 273.15) (fun cold_k ->
+                expect_ok "span_k" (Temperature.delta_kelvin 100.0) (fun span_k ->
+                  Test.all [
+                    Test.equal 100.0 (Temperature.delta_to_celsius span),
+                    Test.equal 180.0 (Temperature.delta_to_fahrenheit span),
+                    Test.equal (Ok hot) (Temperature.add_delta span cold),
+                    Test.equal (Ok cold) (Temperature.add_delta drop hot),
+                    expect_below_zero "below absolute zero" (Temperature.add_delta huge_drop cold),
+                    Test.equal
+                      (Err Units.NonFiniteValue)
+                      (Temperature.add_delta huge_rise huge_temp),
+                    Test.equal LT (compare cold hot),
+                    Test.equal GT (compare hot cold),
+                    Test.equal EQ (compare cold cold_k),
+                    Test.equal cold cold_k,
+                    Test.is_true "cold != hot" (cold != hot),
+                    Test.equal (hash cold) (hash cold_k),
+                    Test.equal "Temperature(273.15 K)" (show cold),
+                    Test.equal "273.15 K" (display cold),
+                    Test.equal LT (compare drop span),
+                    Test.equal EQ (compare span span_k),
+                    Test.equal span span_k,
+                    Test.is_true "drop != span" (drop != span),
+                    Test.equal (hash span) (hash span_k),
+                    Test.equal "TemperatureDelta(100 K)" (show span),
+                    Test.equal "100 K" (display span),
+                  ]
+                )
+              )
             )
           )
         )

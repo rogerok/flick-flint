@@ -443,47 +443,64 @@ let bounding_box_tests = [
                         (Geo.bounding_box r200 near_pole)
                         (Geo.bounding_box r500 near_dl)
                         (fun lon_box pole_box dl_box ->
-                          expect_ok "zero_box" (Geo.bounding_box Units.zero london) (fun zbox ->
-                            Test.all [
-                              Test.is_true "contains center" (Geo.bbox_contains london lon_box),
-                              Test.is_true "excludes Paris" (not (Geo.bbox_contains paris lon_box)),
-                              Test.is_true
-                                "min_lat < max_lat"
-                                (Geo.bbox_min_lat lon_box < Geo.bbox_max_lat lon_box),
-                              Test.is_true
-                                "min_lon < max_lon"
-                                (Geo.bbox_min_lon lon_box < Geo.bbox_max_lon lon_box),
-                              Test.equal lon_box lon_box,
-                              Test.equal (hash lon_box) (hash lon_box),
-                              Test.equal EQ (compare lon_box lon_box),
-                              Test.is_true
-                                "zero box contains center"
-                                (Geo.bbox_contains london zbox),
-                              Test.is_true
-                                "zero box excludes Paris"
-                                (not (Geo.bbox_contains paris zbox)),
-                              Test.equal 90.0 (Geo.lat_degrees (Geo.bbox_max_lat pole_box)),
-                              Test.equal (-180.0) (Geo.lon_degrees (Geo.bbox_min_lon pole_box)),
-                              Test.equal 180.0 (Geo.lon_degrees (Geo.bbox_max_lon pole_box)),
-                              Test.is_true
-                                "polar contains far meridian"
-                                (Geo.bbox_contains pole_probe pole_box),
-                              Test.is_true
-                                "antimeridian box has min_lon > max_lon"
-                                (Geo.bbox_min_lon dl_box > Geo.bbox_max_lon dl_box),
-                              Test.is_true
-                                "antimeridian contains center"
-                                (Geo.bbox_contains near_dl dl_box),
-                              Test.is_true
-                                "antimeridian contains point across ±180"
-                                (Geo.bbox_contains west_of_dl dl_box),
-                              Test.is_true
-                                "antimeridian excludes origin"
-                                (not (Geo.bbox_contains origin dl_box)),
-                              Test.equal
-                                (Err (Geo.NegativeRadius (-1.0)))
-                                (Geo.bounding_box neg london),
-                            ]
+                          expect_ok "london_copy" (Geo.coord 51.5074 (-0.1278)) (fun london_copy ->
+                            expect_len "r50_m" (Length.meters 50000.0) (fun r50_m ->
+                              expect_ok2
+                                "lon_box_copy_and_zero"
+                                (Geo.bounding_box r50_m london_copy)
+                                (Geo.bounding_box Units.zero london)
+                                (fun lon_box2 zbox ->
+                                  Test.all [
+                                    Test.is_true
+                                      "contains center"
+                                      (Geo.bbox_contains london lon_box),
+                                    Test.is_true
+                                      "excludes Paris"
+                                      (not (Geo.bbox_contains paris lon_box)),
+                                    Test.is_true
+                                      "min_lat < max_lat"
+                                      (Geo.bbox_min_lat lon_box < Geo.bbox_max_lat lon_box),
+                                    Test.is_true
+                                      "min_lon < max_lon"
+                                      (Geo.bbox_min_lon lon_box < Geo.bbox_max_lon lon_box),
+                                    Test.equal lon_box lon_box2,
+                                    Test.equal (hash lon_box) (hash lon_box2),
+                                    Test.equal EQ (compare lon_box lon_box2),
+                                    Test.is_true "distinct boxes not equal" (lon_box != zbox),
+                                    Test.equal LT (compare lon_box zbox),
+                                    Test.equal GT (compare zbox lon_box),
+                                    Test.is_true
+                                      "zero box contains center"
+                                      (Geo.bbox_contains london zbox),
+                                    Test.is_true
+                                      "zero box excludes Paris"
+                                      (not (Geo.bbox_contains paris zbox)),
+                                    Test.equal 90.0 (Geo.lat_degrees (Geo.bbox_max_lat pole_box)),
+                                    Test.equal
+                                      (-180.0)
+                                      (Geo.lon_degrees (Geo.bbox_min_lon pole_box)),
+                                    Test.equal 180.0 (Geo.lon_degrees (Geo.bbox_max_lon pole_box)),
+                                    Test.is_true
+                                      "polar contains far meridian"
+                                      (Geo.bbox_contains pole_probe pole_box),
+                                    Test.is_true
+                                      "antimeridian box has min_lon > max_lon"
+                                      (Geo.bbox_min_lon dl_box > Geo.bbox_max_lon dl_box),
+                                    Test.is_true
+                                      "antimeridian contains center"
+                                      (Geo.bbox_contains near_dl dl_box),
+                                    Test.is_true
+                                      "antimeridian contains point across ±180"
+                                      (Geo.bbox_contains west_of_dl dl_box),
+                                    Test.is_true
+                                      "antimeridian excludes origin"
+                                      (not (Geo.bbox_contains origin dl_box)),
+                                    Test.equal
+                                      (Err (Geo.NegativeRadius (-1.0)))
+                                      (Geo.bounding_box neg london),
+                                  ]
+                                )
+                            )
                           )
                         )
                     )

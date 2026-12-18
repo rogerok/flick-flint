@@ -10,7 +10,9 @@ private module Flint.Internal.UnitsCore exposing (
   from_scaled,
   from_si,
   negate,
+  normalize_zero,
   ratio,
+  saturate_finite,
   scale,
   si_json,
   sub,
@@ -55,17 +57,22 @@ opaque type Quantity d = Quantity Float
 max_finite_float : Float
 let max_finite_float = 1.7976931348623157e308
 
+/// Normalizes IEEE-754 negative zero (`-0.0`) to `+0.0`.
 normalize_zero : Float -> Float
 let normalize_zero x = if x == 0.0 then 0.0 else x
 
+/// Clamps non-finite floats to `±max_finite_float` (and `NaN` to `0.0`),
+/// normalizing `-0.0` to `0.0`.
 saturate_finite : Float -> Float
 let saturate_finite x =
   if Float.is_finite x then
     normalize_zero x
   else if x > 0.0 then
     max_finite_float
-  else
+  else if x < 0.0 then
     -max_finite_float
+  else
+    0.0
 
 instance Eq (Quantity d) =
   let eq (Quantity a) (Quantity b) = a == b
@@ -98,9 +105,11 @@ let from_scaled factor value =
 to_si : Quantity d -> Float
 let to_si (Quantity value) = value
 
-/// Converts a `Quantity` out of its canonical SI unit by dividing by `factor`.
+/// Converts a `Quantity` out of its canonical SI unit by dividing by `factor`,
+/// saturating to `±max_finite_float` on overflow so finite quantities never
+/// extract as non-finite floats.
 to_scaled : Float -> Quantity d -> Float
-let to_scaled factor (Quantity value) = normalize_zero (value / factor)
+let to_scaled factor (Quantity value) = saturate_finite (value / factor)
 
 /// The additive identity quantity (`0.0` in the dimension's canonical SI unit).
 ///
@@ -114,7 +123,8 @@ let to_scaled factor (Quantity value) = normalize_zero (value / factor)
 zero : Quantity d
 let zero = Quantity 0.0
 
-/// Adds two quantities of the same dimension (`a + b`).
+/// Adds two quantities of the same dimension (`a + b`), saturating extreme
+/// overflow to `±max_finite_float` to keep `Quantity` finite.
 ///
 /// ```flick
 /// import Flint.Units as Units
@@ -128,7 +138,9 @@ let zero = Quantity 0.0
 add : Quantity d -> Quantity d -> Quantity d
 let add (Quantity a) (Quantity b) = Quantity (saturate_finite (a + b))
 
-/// Subtracts the second quantity from the first (`a - b`) within the same dimension.
+/// Subtracts the second quantity from the first (`a - b`) within the same
+/// dimension, saturating extreme overflow to `±max_finite_float` to keep
+/// `Quantity` finite.
 ///
 /// ```flick
 /// import Flint.Units as Units

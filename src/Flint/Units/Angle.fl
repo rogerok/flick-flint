@@ -31,7 +31,7 @@ import Flint.Internal.UnitsCore as Core
 /// import Flint.Units as Units
 /// import Flint.Units.Angle as Angle
 ///
-/// let turn : Result Units.UnitError (Units.Quantity Angle.Angle) = Angle.degrees 180.0
+/// let half_turn : Result Units.UnitError (Units.Quantity Angle.Angle) = Angle.degrees 180.0
 /// ```
 type Angle
 

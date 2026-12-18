@@ -160,46 +160,51 @@ let redirect_tests = [
     (fun () ->
       expect_ok "root" (Safe.parse_redirect_path "/") (fun root ->
         expect_ok "dash" (Safe.parse_redirect_path "/dashboard?tab=billing#top") (fun dash ->
-          Test.all [
-            Test.equal "/" (Safe.redirect_path_value root),
-            Test.equal "/" (display root),
-            Test.equal "SafeRedirectPath(\"/\")" (show root),
-            Test.equal "/dashboard?tab=billing#top" (Safe.redirect_path_value dash),
-            Test.equal LT (compare root dash),
-            Test.equal (hash dash) (hash dash),
-            Test.equal (Err (Safe.UnsafeRedirect "")) (Safe.parse_redirect_path ""),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "dashboard"))
-              (Safe.parse_redirect_path "dashboard"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "//evil.com"))
-              (Safe.parse_redirect_path "//evil.com"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "///evil.com"))
-              (Safe.parse_redirect_path "///evil.com"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "/\\evil.com"))
-              (Safe.parse_redirect_path "/\\evil.com"),
-            Test.equal (Err (Safe.UnsafeRedirect "/a\\b")) (Safe.parse_redirect_path "/a\\b"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "https://evil.com"))
-              (Safe.parse_redirect_path "https://evil.com"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "javascript:alert(1)"))
-              (Safe.parse_redirect_path "javascript:alert(1)"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "/ok\r\nSet-Cookie:x"))
-              (Safe.parse_redirect_path "/ok\r\nSet-Cookie:x"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "/ok\u{00}"))
-              (Safe.parse_redirect_path "/ok\u{00}"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "/\t/evil.com"))
-              (Safe.parse_redirect_path "/\t/evil.com"),
-            Test.equal
-              (Err (Safe.UnsafeRedirect "/ok\u{7F}"))
-              (Safe.parse_redirect_path "/ok\u{7F}"),
-          ]
+          expect_ok "dash2" (Safe.parse_redirect_path "/dashboard?tab=billing#top") (fun dash2 ->
+            Test.all [
+              Test.equal "/" (Safe.redirect_path_value root),
+              Test.equal "/" (display root),
+              Test.equal "SafeRedirectPath(\"/\")" (show root),
+              Test.equal "/dashboard?tab=billing#top" (Safe.redirect_path_value dash),
+              Test.equal dash dash2,
+              Test.equal (hash dash) (hash dash2),
+              Test.equal EQ (compare dash dash2),
+              Test.is_true "distinct redirect paths not equal" (root != dash),
+              Test.equal LT (compare root dash),
+              Test.equal (Err (Safe.UnsafeRedirect "")) (Safe.parse_redirect_path ""),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "dashboard"))
+                (Safe.parse_redirect_path "dashboard"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "//evil.com"))
+                (Safe.parse_redirect_path "//evil.com"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "///evil.com"))
+                (Safe.parse_redirect_path "///evil.com"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "/\\evil.com"))
+                (Safe.parse_redirect_path "/\\evil.com"),
+              Test.equal (Err (Safe.UnsafeRedirect "/a\\b")) (Safe.parse_redirect_path "/a\\b"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "https://evil.com"))
+                (Safe.parse_redirect_path "https://evil.com"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "javascript:alert(1)"))
+                (Safe.parse_redirect_path "javascript:alert(1)"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "/ok\r\nSet-Cookie:x"))
+                (Safe.parse_redirect_path "/ok\r\nSet-Cookie:x"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "/ok\u{00}"))
+                (Safe.parse_redirect_path "/ok\u{00}"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "/\t/evil.com"))
+                (Safe.parse_redirect_path "/\t/evil.com"),
+              Test.equal
+                (Err (Safe.UnsafeRedirect "/ok\u{7F}"))
+                (Safe.parse_redirect_path "/ok\u{7F}"),
+            ]
+          )
         )
       )
     ),
@@ -215,73 +220,80 @@ let filename_tests = [
       let utf8_ok = String.repeat 127 "é"
       let utf8_over = String.repeat 128 "é"
       expect_ok "report" (Safe.parse_filename "report-2026.pdf") (fun report ->
-        expect_ok "dotfile" (Safe.parse_filename ".gitignore") (fun dotfile ->
-          expect_ok "max_ok" (Safe.parse_filename max_ok) (fun max_file ->
-            expect_ok "utf8_ok" (Safe.parse_filename utf8_ok) (fun utf8_file ->
-              expect_ok "com0" (Safe.parse_filename "COM0.txt") (fun com0 ->
-                expect_ok "console" (Safe.parse_filename "console.log") (fun console ->
-                  Test.all [
-                    Test.equal "report-2026.pdf" (Safe.filename_value report),
-                    Test.equal "report-2026.pdf" (display report),
-                    Test.equal "SafeFilename(\"report-2026.pdf\")" (show report),
-                    Test.equal LT (compare dotfile report),
-                    Test.equal (hash report) (hash report),
-                    Test.equal max_ok (Safe.filename_value max_file),
-                    Test.equal utf8_ok (Safe.filename_value utf8_file),
-                    Test.equal "COM0.txt" (Safe.filename_value com0),
-                    Test.equal "console.log" (Safe.filename_value console),
-                    Test.equal (Err (Safe.UnsafeFilename "")) (Safe.parse_filename ""),
-                    Test.equal (Err (Safe.UnsafeFilename over_max)) (Safe.parse_filename over_max),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename utf8_over))
-                      (Safe.parse_filename utf8_over),
-                    Test.equal (Err (Safe.UnsafeFilename "../a")) (Safe.parse_filename "../a"),
-                    Test.equal (Err (Safe.UnsafeFilename "a/b")) (Safe.parse_filename "a/b"),
-                    Test.equal (Err (Safe.UnsafeFilename "a\\b")) (Safe.parse_filename "a\\b"),
-                    Test.equal (Err (Safe.UnsafeFilename ".")) (Safe.parse_filename "."),
-                    Test.equal (Err (Safe.UnsafeFilename "..")) (Safe.parse_filename ".."),
-                    Test.equal (Err (Safe.UnsafeFilename "foo.")) (Safe.parse_filename "foo."),
-                    Test.equal (Err (Safe.UnsafeFilename "foo ")) (Safe.parse_filename "foo "),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "a\u{00}b"))
-                      (Safe.parse_filename "a\u{00}b"),
-                    Test.equal (Err (Safe.UnsafeFilename "a\nb")) (Safe.parse_filename "a\nb"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "a\u{1F}b"))
-                      (Safe.parse_filename "a\u{1F}b"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "a\u{7F}b"))
-                      (Safe.parse_filename "a\u{7F}b"),
-                    Test.equal (Err (Safe.UnsafeFilename "CON")) (Safe.parse_filename "CON"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "con.txt"))
-                      (Safe.parse_filename "con.txt"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "Con.tar.gz"))
-                      (Safe.parse_filename "Con.tar.gz"),
-                    Test.equal (Err (Safe.UnsafeFilename "PRN")) (Safe.parse_filename "PRN"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "aux.json"))
-                      (Safe.parse_filename "aux.json"),
-                    Test.equal (Err (Safe.UnsafeFilename "NUL")) (Safe.parse_filename "NUL"),
-                    Test.equal (Err (Safe.UnsafeFilename "COM1")) (Safe.parse_filename "COM1"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "com9.csv"))
-                      (Safe.parse_filename "com9.csv"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "LPT1.log"))
-                      (Safe.parse_filename "LPT1.log"),
-                    Test.equal (Err (Safe.UnsafeFilename "lpt9")) (Safe.parse_filename "lpt9"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "CON .txt"))
-                      (Safe.parse_filename "CON .txt"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "CON:stream"))
-                      (Safe.parse_filename "CON:stream"),
-                    Test.equal
-                      (Err (Safe.UnsafeFilename "file:ads"))
-                      (Safe.parse_filename "file:ads"),
-                  ]
+        expect_ok "report2" (Safe.parse_filename "report-2026.pdf") (fun report2 ->
+          expect_ok "dotfile" (Safe.parse_filename ".gitignore") (fun dotfile ->
+            expect_ok "max_ok" (Safe.parse_filename max_ok) (fun max_file ->
+              expect_ok "utf8_ok" (Safe.parse_filename utf8_ok) (fun utf8_file ->
+                expect_ok "com0" (Safe.parse_filename "COM0.txt") (fun com0 ->
+                  expect_ok "console" (Safe.parse_filename "console.log") (fun console ->
+                    Test.all [
+                      Test.equal "report-2026.pdf" (Safe.filename_value report),
+                      Test.equal "report-2026.pdf" (display report),
+                      Test.equal "SafeFilename(\"report-2026.pdf\")" (show report),
+                      Test.equal report report2,
+                      Test.equal (hash report) (hash report2),
+                      Test.equal EQ (compare report report2),
+                      Test.is_true "distinct filenames not equal" (dotfile != report),
+                      Test.equal LT (compare dotfile report),
+                      Test.equal max_ok (Safe.filename_value max_file),
+                      Test.equal utf8_ok (Safe.filename_value utf8_file),
+                      Test.equal "COM0.txt" (Safe.filename_value com0),
+                      Test.equal "console.log" (Safe.filename_value console),
+                      Test.equal (Err (Safe.UnsafeFilename "")) (Safe.parse_filename ""),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename over_max))
+                        (Safe.parse_filename over_max),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename utf8_over))
+                        (Safe.parse_filename utf8_over),
+                      Test.equal (Err (Safe.UnsafeFilename "../a")) (Safe.parse_filename "../a"),
+                      Test.equal (Err (Safe.UnsafeFilename "a/b")) (Safe.parse_filename "a/b"),
+                      Test.equal (Err (Safe.UnsafeFilename "a\\b")) (Safe.parse_filename "a\\b"),
+                      Test.equal (Err (Safe.UnsafeFilename ".")) (Safe.parse_filename "."),
+                      Test.equal (Err (Safe.UnsafeFilename "..")) (Safe.parse_filename ".."),
+                      Test.equal (Err (Safe.UnsafeFilename "foo.")) (Safe.parse_filename "foo."),
+                      Test.equal (Err (Safe.UnsafeFilename "foo ")) (Safe.parse_filename "foo "),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "a\u{00}b"))
+                        (Safe.parse_filename "a\u{00}b"),
+                      Test.equal (Err (Safe.UnsafeFilename "a\nb")) (Safe.parse_filename "a\nb"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "a\u{1F}b"))
+                        (Safe.parse_filename "a\u{1F}b"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "a\u{7F}b"))
+                        (Safe.parse_filename "a\u{7F}b"),
+                      Test.equal (Err (Safe.UnsafeFilename "CON")) (Safe.parse_filename "CON"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "con.txt"))
+                        (Safe.parse_filename "con.txt"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "Con.tar.gz"))
+                        (Safe.parse_filename "Con.tar.gz"),
+                      Test.equal (Err (Safe.UnsafeFilename "PRN")) (Safe.parse_filename "PRN"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "aux.json"))
+                        (Safe.parse_filename "aux.json"),
+                      Test.equal (Err (Safe.UnsafeFilename "NUL")) (Safe.parse_filename "NUL"),
+                      Test.equal (Err (Safe.UnsafeFilename "COM1")) (Safe.parse_filename "COM1"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "com9.csv"))
+                        (Safe.parse_filename "com9.csv"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "LPT1.log"))
+                        (Safe.parse_filename "LPT1.log"),
+                      Test.equal (Err (Safe.UnsafeFilename "lpt9")) (Safe.parse_filename "lpt9"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "CON .txt"))
+                        (Safe.parse_filename "CON .txt"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "CON:stream"))
+                        (Safe.parse_filename "CON:stream"),
+                      Test.equal
+                        (Err (Safe.UnsafeFilename "file:ads"))
+                        (Safe.parse_filename "file:ads"),
+                    ]
+                  )
                 )
               )
             )
@@ -290,6 +302,13 @@ let filename_tests = [
       )
     ),
 ]
+
+sample_csp_policy : () -> Result Safe.SafeError Safe.Csp
+let sample_csp_policy () =
+  Safe.csp_empty
+  |> Safe.csp_directive "default-src" ["'self'"]
+  |> Result.bind (Safe.csp_directive "img-src" ["'self'", "data:", "https:"])
+  |> Result.bind (Safe.csp_directive "upgrade-insecure-requests" [])
 
 header_csp_hsts_tests : List Test.Test
 let header_csp_hsts_tests = [
@@ -305,71 +324,85 @@ let header_csp_hsts_tests = [
       ]
     ),
   Test.test "Csp builds safe policies and rejects empty directives and header injection" (fun () ->
-    let built =
-      Safe.csp_empty
-      |> Safe.csp_directive "default-src" ["'self'"]
-      |> Result.bind (Safe.csp_directive "img-src" ["'self'", "data:", "https:"])
-      |> Result.bind (Safe.csp_directive "upgrade-insecure-requests" [])
-    expect_ok "csp" built (fun policy ->
-      let expected = "default-src 'self'; img-src 'self' data: https:; upgrade-insecure-requests"
-      Test.all [
-        Test.equal "" (Safe.csp_to_header Safe.csp_empty),
-        Test.equal expected (Safe.csp_to_header policy),
-        Test.equal expected (display policy),
-        Test.equal ("Csp(" ++ show expected ++ ")") (show policy),
-        Test.equal policy policy,
-        Test.equal (Err Safe.EmptyDirective) (Safe.csp_directive "" ["'self'"] Safe.csp_empty),
-        Test.equal
-          (Err Safe.EmptyDirective)
-          (Safe.csp_directive "default-src" ["'self'", ""] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "default-src\r\nX-Evil: 1"))
-          (Safe.csp_directive "default-src\r\nX-Evil: 1" ["'self'"] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "default-src; evil"))
-          (Safe.csp_directive "default-src; evil" ["'self'"] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "https://a.com; script-src 'unsafe-inline'"))
-          (Safe.csp_directive
-            "img-src"
-            ["https://a.com; script-src 'unsafe-inline'"]
-            Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "https://a.com\r\nSet-Cookie: x=1"))
-          (Safe.csp_directive "img-src" ["https://a.com\r\nSet-Cookie: x=1"] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "https://a.com\u{00}"))
-          (Safe.csp_directive "img-src" ["https://a.com\u{00}"] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "https://a.com\u{85}"))
-          (Safe.csp_directive "img-src" ["https://a.com\u{85}"] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "https://a.com\u{A0}evil"))
-          (Safe.csp_directive "img-src" ["https://a.com\u{A0}evil"] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "https://a.com\u{2028}evil"))
-          (Safe.csp_directive "img-src" ["https://a.com\u{2028}evil"] Safe.csp_empty),
-        Test.equal
-          (Err (Safe.HeaderInjection "https://café.example"))
-          (Safe.csp_directive "img-src" ["https://café.example"] Safe.csp_empty),
-      ]
+    let other_built = Safe.csp_directive "default-src" ["'none'"] Safe.csp_empty
+    expect_ok "csp" (sample_csp_policy ()) (fun policy ->
+      expect_ok "csp2" (sample_csp_policy ()) (fun policy2 ->
+        expect_ok "csp_other" other_built (fun other_policy ->
+          let expected =
+            "default-src 'self'; img-src 'self' data: https:; upgrade-insecure-requests"
+          Test.all [
+            Test.equal "" (Safe.csp_to_header Safe.csp_empty),
+            Test.equal expected (Safe.csp_to_header policy),
+            Test.equal expected (display policy),
+            Test.equal ("Csp(" ++ show expected ++ ")") (show policy),
+            Test.equal policy policy2,
+            Test.is_true "policy differs from empty" (policy != Safe.csp_empty),
+            Test.is_true "policy differs from other policy" (policy != other_policy),
+            Test.equal (Err Safe.EmptyDirective) (Safe.csp_directive "" ["'self'"] Safe.csp_empty),
+            Test.equal
+              (Err Safe.EmptyDirective)
+              (Safe.csp_directive "default-src" ["'self'", ""] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "default-src\r\nX-Evil: 1"))
+              (Safe.csp_directive "default-src\r\nX-Evil: 1" ["'self'"] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "default-src; evil"))
+              (Safe.csp_directive "default-src; evil" ["'self'"] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "https://a.com; script-src 'unsafe-inline'"))
+              (Safe.csp_directive
+                "img-src"
+                ["https://a.com; script-src 'unsafe-inline'"]
+                Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "https://a.com\r\nSet-Cookie: x=1"))
+              (Safe.csp_directive "img-src" ["https://a.com\r\nSet-Cookie: x=1"] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "https://a.com\u{00}"))
+              (Safe.csp_directive "img-src" ["https://a.com\u{00}"] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "https://a.com\u{85}"))
+              (Safe.csp_directive "img-src" ["https://a.com\u{85}"] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "https://a.com\u{A0}evil"))
+              (Safe.csp_directive "img-src" ["https://a.com\u{A0}evil"] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "https://a.com\u{2028}evil"))
+              (Safe.csp_directive "img-src" ["https://a.com\u{2028}evil"] Safe.csp_empty),
+            Test.equal
+              (Err (Safe.HeaderInjection "https://café.example"))
+              (Safe.csp_directive "img-src" ["https://café.example"] Safe.csp_empty),
+          ]
+        )
+      )
     )
   ),
   Test.test "Hsts formats RFC 6797 headers and rejects negative max_age" (fun () ->
     expect_ok "h0" (Safe.hsts 0 false false) (fun h0 ->
       expect_ok "h1" (Safe.hsts 31536000 true false) (fun h1 ->
-        expect_ok "h2" (Safe.hsts 31536000 true true) (fun h2 ->
-          expect_ok "h3" (Safe.hsts 600 false true) (fun h3 ->
-            Test.all [
-              Test.equal "max-age=0" (Safe.hsts_to_header h0),
-              Test.equal "max-age=31536000; includeSubDomains" (Safe.hsts_to_header h1),
-              Test.equal "max-age=31536000; includeSubDomains; preload" (Safe.hsts_to_header h2),
-              Test.equal "max-age=600; preload" (Safe.hsts_to_header h3),
-              Test.equal "max-age=31536000; includeSubDomains; preload" (display h2),
-              Test.equal "Hsts(\"max-age=0\")" (show h0),
-              Test.equal h1 h1,
-              Test.equal (Err (Safe.NegativeMaxAge (-1))) (Safe.hsts (-1) true true),
-            ]
+        expect_ok "h1_copy" (Safe.hsts 31536000 true false) (fun h1_copy ->
+          expect_ok "h1_no_sub" (Safe.hsts 31536000 false false) (fun h1_no_sub ->
+            expect_ok "h1_diff_age" (Safe.hsts 600 true false) (fun h1_diff_age ->
+              expect_ok "h2" (Safe.hsts 31536000 true true) (fun h2 ->
+                expect_ok "h3" (Safe.hsts 600 false true) (fun h3 ->
+                  Test.all [
+                    Test.equal "max-age=0" (Safe.hsts_to_header h0),
+                    Test.equal "max-age=31536000; includeSubDomains" (Safe.hsts_to_header h1),
+                    Test.equal
+                      "max-age=31536000; includeSubDomains; preload"
+                      (Safe.hsts_to_header h2),
+                    Test.equal "max-age=600; preload" (Safe.hsts_to_header h3),
+                    Test.equal "max-age=31536000; includeSubDomains; preload" (display h2),
+                    Test.equal "Hsts(\"max-age=0\")" (show h0),
+                    Test.equal h1 h1_copy,
+                    Test.is_true "diff max_age not equal" (h1 != h1_diff_age),
+                    Test.is_true "diff includeSubDomains not equal" (h1 != h1_no_sub),
+                    Test.is_true "diff preload not equal" (h1 != h2),
+                    Test.equal (Err (Safe.NegativeMaxAge (-1))) (Safe.hsts (-1) true true),
+                  ]
+                )
+              )
+            )
           )
         )
       )
