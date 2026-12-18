@@ -1,0 +1,281 @@
+module Flint.UnitsTemperatureTest exposing (tests)
+
+import Codec
+import Flint.Internal.Math as Math
+import Flint.Units as Units
+import Flint.Units.Temperature as Temperature
+import Gen
+import Json
+import Test
+
+expect_ok : String -> Result Units.UnitError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+expect_below_zero : String -> Result Units.UnitError Temperature.Temperature -> Test.Assertion
+let expect_below_zero label res =
+  match res with
+  | Err (Units.BelowAbsoluteZero k) -> Test.is_true (label ++ " k < 0") (k < 0.0)
+  | Err err -> Test.is_true (label ++ ": wrong error " ++ show err) false
+  | Ok temp -> Test.is_true (label ++ ": unexpected ok " ++ show temp) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+reference_point_tests : List Test.Test
+let reference_point_tests = [
+  Test.test "known reference temperatures across Kelvin, Celsius, and Fahrenheit" (fun () ->
+    expect_ok "c0" (Temperature.celsius 0.0) (fun c0 ->
+      expect_ok "f32" (Temperature.fahrenheit 32.0) (fun f32 ->
+        expect_ok "k273" (Temperature.kelvin 273.15) (fun k273 ->
+          expect_ok "c100" (Temperature.celsius 100.0) (fun c100 ->
+            expect_ok "f212" (Temperature.fahrenheit 212.0) (fun f212 ->
+              expect_ok "c_neg40" (Temperature.celsius (-40.0)) (fun c_neg40 ->
+                expect_ok "f_neg40" (Temperature.fahrenheit (-40.0)) (fun f_neg40 ->
+                  Test.all [
+                    Test.equal c0 f32,
+                    Test.equal c0 k273,
+                    Test.equal 273.15 (Temperature.to_kelvin c0),
+                    Test.equal 0.0 (Temperature.to_celsius c0),
+                    Test.equal 32.0 (Temperature.to_fahrenheit c0),
+                    Test.equal c100 f212,
+                    Test.equal 373.15 (Temperature.to_kelvin c100),
+                    Test.equal 100.0 (Temperature.to_celsius c100),
+                    Test.equal 212.0 (Temperature.to_fahrenheit c100),
+                    Test.equal c_neg40 f_neg40,
+                    Test.is_true
+                      "-40 C -> C"
+                      (Math.approx_eq 1e-12 (-40.0) (Temperature.to_celsius c_neg40)),
+                    Test.is_true
+                      "-40 C -> F"
+                      (Math.approx_eq 1e-12 (-40.0) (Temperature.to_fahrenheit c_neg40)),
+                  ]
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  ),
+  Test.test "absolute zero boundaries and below-absolute-zero rejection" (fun () ->
+    Test.all [
+      Test.equal (Ok Temperature.absolute_zero) (Temperature.kelvin 0.0),
+      Test.equal (Ok Temperature.absolute_zero) (Temperature.kelvin (-0.0)),
+      Test.equal (Ok Temperature.absolute_zero) (Temperature.celsius (-273.15)),
+      Test.equal (Ok Temperature.absolute_zero) (Temperature.fahrenheit (-459.67)),
+      Test.equal 0.0 (Temperature.to_kelvin Temperature.absolute_zero),
+      Test.equal (-273.15) (Temperature.to_celsius Temperature.absolute_zero),
+      Test.is_true
+        "0 K -> -459.67 F"
+        (Math.approx_eq 1e-12 (-459.67) (Temperature.to_fahrenheit Temperature.absolute_zero)),
+      Test.equal (Err (Units.BelowAbsoluteZero (-1.0))) (Temperature.kelvin (-1.0)),
+      expect_below_zero "c -273.16" (Temperature.celsius (-273.16)),
+      expect_below_zero "c -300" (Temperature.celsius (-300.0)),
+      expect_below_zero "f -460" (Temperature.fahrenheit (-460.0)),
+      Test.equal (Err Units.NonFiniteValue) (Temperature.kelvin Float.nan),
+      Test.equal (Err Units.NonFiniteValue) (Temperature.kelvin Float.infinity),
+      Test.equal (Err Units.NonFiniteValue) (Temperature.celsius (-Float.infinity)),
+      Test.equal (Err Units.NonFiniteValue) (Temperature.fahrenheit Float.nan),
+    ]
+  ),
+]
+
+delta_and_affine_tests : List Test.Test
+let delta_and_affine_tests = [
+  Test.test "TemperatureDelta conversions and arithmetic" (fun () ->
+    expect_ok "dk" (Temperature.delta_kelvin 10.0) (fun dk ->
+      expect_ok "dc" (Temperature.delta_celsius 10.0) (fun dc ->
+        expect_ok "df" (Temperature.delta_fahrenheit 18.0) (fun df ->
+          expect_ok "neg_d" (Temperature.delta_celsius (-5.0)) (fun neg_d ->
+            let sum = Temperature.delta_add dk neg_d
+            let diff = Temperature.delta_sub dk neg_d
+            Test.all [
+              Test.equal dk dc,
+              Test.equal dk df,
+              Test.equal 10.0 (Temperature.delta_to_kelvin df),
+              Test.equal 10.0 (Temperature.delta_to_celsius df),
+              Test.equal 18.0 (Temperature.delta_to_fahrenheit dk),
+              Test.equal 5.0 (Temperature.delta_to_kelvin sum),
+              Test.equal 15.0 (Temperature.delta_to_kelvin diff),
+              Test.equal (-10.0) (Temperature.delta_to_kelvin (Temperature.delta_negate dk)),
+              Test.equal
+                (Ok 25.0)
+                (Result.map Temperature.delta_to_kelvin (Temperature.delta_scale 2.5 dk)),
+              Test.equal (Err Units.NonFiniteValue) (Temperature.delta_kelvin Float.nan),
+              Test.equal (Err Units.NonFiniteValue) (Temperature.delta_celsius Float.infinity),
+              Test.equal
+                (Err Units.NonFiniteValue)
+                (Temperature.delta_fahrenheit (-Float.infinity)),
+              Test.equal (Err Units.NonFiniteValue) (Temperature.delta_scale Float.nan dk),
+              Test.equal (Err Units.NonFiniteValue) (Temperature.delta_scale 1e308 dk),
+            ]
+          )
+        )
+      )
+    )
+  ),
+  Test.test "affine diff, add_delta, and Prelude instances" (fun () ->
+    expect_ok "cold" (Temperature.celsius 0.0) (fun cold ->
+      expect_ok "hot" (Temperature.celsius 100.0) (fun hot ->
+        let span = Temperature.diff hot cold
+        let drop = Temperature.delta_negate span
+        expect_ok "huge_drop" (Temperature.delta_kelvin (-500.0)) (fun huge_drop ->
+          expect_ok "huge_temp" (Temperature.kelvin 1e308) (fun huge_temp ->
+            expect_ok "huge_rise" (Temperature.delta_kelvin 1e308) (fun huge_rise ->
+              Test.all [
+                Test.equal 100.0 (Temperature.delta_to_celsius span),
+                Test.equal 180.0 (Temperature.delta_to_fahrenheit span),
+                Test.equal (Ok hot) (Temperature.add_delta span cold),
+                Test.equal (Ok cold) (Temperature.add_delta drop hot),
+                expect_below_zero "below absolute zero" (Temperature.add_delta huge_drop cold),
+                Test.equal (Err Units.NonFiniteValue) (Temperature.add_delta huge_rise huge_temp),
+                Test.equal LT (compare cold hot),
+                Test.equal GT (compare hot cold),
+                Test.equal EQ (compare cold cold),
+                Test.equal (hash cold) (hash cold),
+                Test.equal "Temperature(273.15 K)" (show cold),
+                Test.equal "273.15 K" (display cold),
+                Test.equal LT (compare drop span),
+                Test.equal (hash span) (hash span),
+                Test.equal "TemperatureDelta(100 K)" (show span),
+                Test.equal "100 K" (display span),
+              ]
+            )
+          )
+        )
+      )
+    )
+  ),
+]
+
+codec_tests : List Test.Test
+let codec_tests = [
+  Test.test "Temperature and TemperatureDelta JSON codecs" (fun () ->
+    expect_ok "room" (Temperature.celsius 20.0) (fun room ->
+      expect_ok "delta" (Temperature.delta_celsius (-12.5)) (fun delta ->
+        let enc_zero =
+          Result.map Json.stringify (Codec.encode_result Temperature.json Temperature.absolute_zero)
+        Test.all [
+          Test.equal (Ok "0") enc_zero,
+          Test.equal (Ok room) (roundtrip_json Temperature.json room),
+          Test.equal
+            (Ok Temperature.absolute_zero)
+            (roundtrip_json Temperature.json Temperature.absolute_zero),
+          Test.equal (Ok delta) (roundtrip_json Temperature.delta_json delta),
+          Test.is_true
+            "rejects negative Kelvin"
+            (Result.is_err (decode_json_str Temperature.json "-0.01")),
+          Test.is_true
+            "rejects string"
+            (Result.is_err (decode_json_str Temperature.json "\"273.15\"")),
+          Test.is_true
+            "rejects NaN string"
+            (Result.is_err (decode_json_str Temperature.json "\"NaN\"")),
+          Test.is_true
+            "rejects delta string"
+            (Result.is_err (decode_json_str Temperature.delta_json "\"5\"")),
+        ]
+      )
+    )
+  ),
+]
+
+gen_kelvin : Gen.Gen Float
+let gen_kelvin = Gen.number 0.0 10000.0
+
+gen_delta_k : Gen.Gen Float
+let gen_delta_k = Gen.number (-5000.0) 5000.0
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "affine law: add_delta (diff a b) b ~ a"
+    (Gen.pair gen_kelvin gen_kelvin)
+    (fun (ka, kb) ->
+      expect_ok "a" (Temperature.kelvin ka) (fun a ->
+        expect_ok "b" (Temperature.kelvin kb) (fun b ->
+          let d = Temperature.diff a b
+          match Temperature.add_delta d b with
+          | Ok restored ->
+            let tol = Float.max 1e-10 ((ka + kb) * 1e-12)
+            Test.is_true
+              "add_delta (diff a b) b ~ a"
+              (Math.approx_eq tol ka (Temperature.to_kelvin restored))
+          | Err err -> Test.is_true ("unexpected error: " ++ show err) false
+        )
+      )
+    ),
+  Test.property "Celsius and Fahrenheit round-trip to Kelvin" gen_kelvin (fun k ->
+    expect_ok "k" (Temperature.kelvin k) (fun t ->
+      let tol = Float.max 1e-9 (k * 1e-12)
+      Test.all [
+        expect_ok "from_c" (Temperature.celsius (Temperature.to_celsius t)) (fun tc ->
+          Test.is_true "K -> C -> K" (Math.approx_eq tol k (Temperature.to_kelvin tc))
+        ),
+        expect_ok "from_f" (Temperature.fahrenheit (Temperature.to_fahrenheit t)) (fun tf ->
+          Test.is_true "K -> F -> K" (Math.approx_eq tol k (Temperature.to_kelvin tf))
+        ),
+      ]
+    )
+  ),
+  Test.property
+    "TemperatureDelta Fahrenheit round-trip and add/sub inverse"
+    (Gen.pair gen_delta_k gen_delta_k)
+    (fun (da, db) ->
+      expect_ok "da" (Temperature.delta_kelvin da) (fun a ->
+        expect_ok "db" (Temperature.delta_kelvin db) (fun b ->
+          expect_ok
+            "via_f"
+            (Temperature.delta_fahrenheit (Temperature.delta_to_fahrenheit a))
+            (fun back ->
+              let tol = Float.max 1e-9 ((Float.abs da + Float.abs db) * 1e-11)
+              let restored = Temperature.delta_sub (Temperature.delta_add a b) b
+              Test.all [
+                Test.is_true
+                  "dK -> dF -> dK"
+                  (Math.approx_eq tol da (Temperature.delta_to_kelvin back)),
+                Test.is_true
+                  "delta_sub (delta_add a b) b ~ a"
+                  (Math.approx_eq tol da (Temperature.delta_to_kelvin restored)),
+              ]
+            )
+        )
+      )
+    ),
+  Test.property "Temperature JSON codec round-trips" gen_kelvin (fun k ->
+    expect_ok "k" (Temperature.kelvin k) (fun t ->
+      match roundtrip_json Temperature.json t with
+      | Ok decoded ->
+        let tol = Float.max 1e-12 (k * 1e-14)
+        Test.is_true "temp json roundtrip" (Math.approx_eq tol k (Temperature.to_kelvin decoded))
+      | Err err -> Test.is_true ("temp json failed: " ++ show err) false
+    )
+  ),
+  Test.property "TemperatureDelta JSON codec round-trips" gen_delta_k (fun dk ->
+    expect_ok "dk" (Temperature.delta_kelvin dk) (fun d ->
+      match roundtrip_json Temperature.delta_json d with
+      | Ok decoded ->
+        let tol = Float.max 1e-12 (Float.abs dk * 1e-14)
+        Test.is_true
+          "delta json roundtrip"
+          (Math.approx_eq tol dk (Temperature.delta_to_kelvin decoded))
+      | Err err -> Test.is_true ("delta json failed: " ++ show err) false
+    )
+  ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "reference points and boundaries" reference_point_tests,
+  Test.group "deltas and affine arithmetic" delta_and_affine_tests,
+  Test.group "json codecs" codec_tests,
+  Test.group "properties" property_tests,
+]

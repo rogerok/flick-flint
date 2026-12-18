@@ -1,0 +1,515 @@
+module Flint.UnitsTest exposing (tests)
+
+import Codec
+import Flint.Internal.Math as Math
+import Flint.Units as Units
+import Flint.Units.Angle as Angle
+import Flint.Units.Area as Area
+import Flint.Units.Energy as Energy
+import Flint.Units.Frequency as Frequency
+import Flint.Units.Length as Length
+import Flint.Units.Mass as Mass
+import Flint.Units.Power as Power
+import Flint.Units.Pressure as Pressure
+import Flint.Units.Speed as Speed
+import Flint.Units.Volume as Volume
+import Gen
+import Json
+import Test
+
+expect_ok : String -> Result Units.UnitError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+expect_ok2 :
+  String ->
+  Result Units.UnitError a ->
+  Result Units.UnitError b ->
+  (a -> b -> Test.Assertion) ->
+  Test.Assertion
+let expect_ok2 label res_a res_b check =
+  match (res_a, res_b) with
+  | (Ok a, Ok b) -> check a b
+  | (Err err, _) -> Test.is_true (label ++ " (a): unexpected error " ++ show err) false
+  | (_, Err err) -> Test.is_true (label ++ " (b): unexpected error " ++ show err) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+core_and_instance_tests : List Test.Test
+let core_and_instance_tests = [
+  Test.test "Eq, Ord, Hash, Show, zero, negate, abs, add, and sub on Quantity" (fun () ->
+    expect_ok2 "a_b" (Length.kilometers 1.0) (Length.meters 1000.0) (fun km m ->
+      expect_ok "neg_zero" (Length.meters (-0.0)) (fun nz ->
+        let zero_len : Units.Quantity Length.Length = Units.zero
+        let neg_m = Units.negate m
+        Test.all [
+          Test.equal km m,
+          Test.equal EQ (compare km m),
+          Test.equal (hash km) (hash m),
+          Test.equal "Quantity(1000)" (show m),
+          Test.equal zero_len nz,
+          Test.equal (hash zero_len) (hash nz),
+          Test.equal "Quantity(0)" (show nz),
+          Test.equal zero_len (Units.negate zero_len),
+          Test.equal "Quantity(0)" (show (Units.negate zero_len)),
+          Test.equal LT (compare zero_len m),
+          Test.equal GT (compare m zero_len),
+          Test.equal (-1000.0) (Length.to_meters neg_m),
+          Test.equal m (Units.abs neg_m),
+          Test.equal zero_len (Units.add m neg_m),
+          Test.equal zero_len (Units.sub km m),
+          Test.equal 2000.0 (Length.to_meters (Units.add km m)),
+        ]
+      )
+    )
+  ),
+  Test.test "scale, divide, ratio, approx_eq, and error paths" (fun () ->
+    expect_ok2 "km_half" (Length.kilometers 1.0) (Length.meters 500.0) (fun km half ->
+      let zero_len : Units.Quantity Length.Length = Units.zero
+      Test.all [
+        Test.equal (Ok km) (Units.scale 2.0 half),
+        Test.equal (Ok half) (Units.divide 2.0 km),
+        Test.equal (Ok 2.0) (Units.ratio km half),
+        Test.equal (Ok 0.0) (Units.ratio zero_len km),
+        Test.is_true "approx_eq true" (Units.approx_eq 1e-9 km km),
+        Test.is_true "approx_eq within tol" (Units.approx_eq 500.0 km half),
+        Test.is_true "approx_eq outside tol" (not (Units.approx_eq 100.0 km half)),
+        Test.is_true "approx_eq rejects negative tol" (not (Units.approx_eq (-1.0) km km)),
+        Test.is_true "approx_eq rejects NaN tol" (not (Units.approx_eq Float.nan km km)),
+        Test.equal (Err Units.NonFiniteValue) (Length.meters Float.nan),
+        Test.equal (Err Units.NonFiniteValue) (Length.meters Float.infinity),
+        Test.equal (Err Units.NonFiniteValue) (Length.meters (-Float.infinity)),
+        Test.equal (Err Units.NonFiniteValue) (Length.kilometers 1e308),
+        Test.equal (Err Units.NonFiniteValue) (Units.scale Float.nan km),
+        Test.equal (Err Units.NonFiniteValue) (Units.scale Float.infinity km),
+        Test.equal (Err Units.NonFiniteValue) (Units.scale 1e308 km),
+        Test.equal (Err Units.ZeroDivisor) (Units.divide 0.0 km),
+        Test.equal (Err Units.ZeroDivisor) (Units.divide (-0.0) km),
+        Test.equal (Err Units.NonFiniteValue) (Units.divide Float.nan km),
+        Test.equal (Err Units.NonFiniteValue) (Units.divide Float.infinity km),
+        Test.equal (Err Units.ZeroDivisor) (Units.ratio km zero_len),
+        Test.equal (Err Units.ZeroDivisor) (Units.ratio zero_len zero_len),
+      ]
+    )
+  ),
+  Test.test "add and sub saturate extreme overflow to keep Quantity finite" (fun () ->
+    expect_ok "huge" (Length.meters 1e308) (fun huge ->
+      let summed = Units.add huge huge
+      let diffed = Units.sub (Units.negate huge) huge
+      Test.all [
+        Test.is_true "sum stays finite" (Float.is_finite (Length.to_meters summed)),
+        Test.is_true "diff stays finite" (Float.is_finite (Length.to_meters diffed)),
+        Test.equal Units.zero (Units.sub summed summed),
+      ]
+    )
+  ),
+]
+
+length_and_mass_tests : List Test.Test
+let length_and_mass_tests = [
+  Test.test "Length exact known conversions" (fun () ->
+    expect_ok "km" (Length.kilometers 1.0) (fun km ->
+      expect_ok "inch" (Length.inches 1.0) (fun inch ->
+        expect_ok "mile" (Length.miles 1.0) (fun mi ->
+          expect_ok "nmi" (Length.nautical_miles 1.0) (fun nmi ->
+            expect_ok "yd" (Length.yards 1.0) (fun yd ->
+              expect_ok "cm_mm" (Length.centimeters 2.54) (fun cm ->
+                Test.all [
+                  Test.equal 1000.0 (Length.to_meters km),
+                  Test.equal 100000.0 (Length.to_centimeters km),
+                  Test.equal 1000000.0 (Length.to_millimeters km),
+                  Test.equal 0.0254 (Length.to_meters inch),
+                  Test.is_true
+                    "1 in == 25.4 mm"
+                    (Math.approx_eq 1e-12 25.4 (Length.to_millimeters inch)),
+                  Test.is_true "1 in == 2.54 cm" (Units.approx_eq 1e-12 inch cm),
+                  Test.equal 0.9144 (Length.to_meters yd),
+                  Test.is_true "1 yd == 3 ft" (Math.approx_eq 1e-12 3.0 (Length.to_feet yd)),
+                  Test.is_true "1 yd == 36 in" (Math.approx_eq 1e-12 36.0 (Length.to_inches yd)),
+                  Test.equal 1609.344 (Length.to_meters mi),
+                  Test.is_true "1 mi == 5280 ft" (Math.approx_eq 1e-9 5280.0 (Length.to_feet mi)),
+                  Test.is_true "1 mi == 1760 yd" (Math.approx_eq 1e-9 1760.0 (Length.to_yards mi)),
+                  Test.equal 1852.0 (Length.to_meters nmi),
+                  Test.equal 1.0 (Length.to_nautical_miles nmi),
+                ]
+              )
+            )
+          )
+        )
+      )
+    )
+  ),
+  Test.test "Mass exact known conversions" (fun () ->
+    expect_ok "kg" (Mass.kilograms 1.0) (fun kg ->
+      expect_ok "lb" (Mass.pounds 1.0) (fun lb ->
+        expect_ok "stone" (Mass.stones 1.0) (fun st ->
+          expect_ok "ton" (Mass.metric_tons 1.0) (fun ton ->
+            Test.all [
+              Test.equal 1000.0 (Mass.to_grams kg),
+              Test.equal 1000000.0 (Mass.to_milligrams kg),
+              Test.equal 1000.0 (Mass.to_kilograms ton),
+              Test.equal 0.45359237 (Mass.to_kilograms lb),
+              Test.is_true "1 lb == 16 oz" (Math.approx_eq 1e-12 16.0 (Mass.to_ounces lb)),
+              Test.is_true "1 st == 14 lb" (Math.approx_eq 1e-12 14.0 (Mass.to_pounds st)),
+              Test.is_true
+                "1 st == 6.35029318 kg"
+                (Math.approx_eq 1e-12 6.35029318 (Mass.to_kilograms st)),
+            ]
+          )
+        )
+      )
+    )
+  ),
+]
+
+area_and_volume_tests : List Test.Test
+let area_and_volume_tests = [
+  Test.test "Area exact known conversions" (fun () ->
+    expect_ok "sqkm" (Area.square_kilometers 1.0) (fun sqkm ->
+      expect_ok "ha" (Area.hectares 1.0) (fun ha ->
+        expect_ok "sqmi" (Area.square_miles 1.0) (fun sqmi ->
+          expect_ok "sqyd" (Area.square_yards 1.0) (fun sqyd ->
+            expect_ok "ac" (Area.acres 1.0) (fun ac ->
+              Test.all [
+                Test.equal 1000000.0 (Area.to_square_meters sqkm),
+                Test.equal 100.0 (Area.to_hectares sqkm),
+                Test.equal 10000.0 (Area.to_square_meters ha),
+                Test.is_true "1 sqmi == 640 ac" (Math.approx_eq 1e-9 640.0 (Area.to_acres sqmi)),
+                Test.is_true
+                  "1 sqyd == 9 sqft"
+                  (Math.approx_eq 1e-12 9.0 (Area.to_square_feet sqyd)),
+                Test.is_true
+                  "1 ac == 43560 sqft"
+                  (Math.approx_eq 1e-9 43560.0 (Area.to_square_feet ac)),
+                Test.is_true
+                  "1 ac == 4840 sqyd"
+                  (Math.approx_eq 1e-9 4840.0 (Area.to_square_yards ac)),
+              ]
+            )
+          )
+        )
+      )
+    )
+  ),
+  Test.test "Volume exact known conversions" (fun () ->
+    expect_ok "m3" (Volume.cubic_meters 1.0) (fun m3 ->
+      expect_ok "gal" (Volume.us_gallons 1.0) (fun gal ->
+        expect_ok "cup" (Volume.us_cups 1.0) (fun cup ->
+          Test.all [
+            Test.equal 1000.0 (Volume.to_liters m3),
+            Test.equal 1000000.0 (Volume.to_milliliters m3),
+            Test.is_true
+              "1 gal == 3.785411784 L"
+              (Math.approx_eq 1e-12 3.785411784 (Volume.to_liters gal)),
+            Test.is_true "1 gal == 4 qt" (Math.approx_eq 1e-12 4.0 (Volume.to_us_quarts gal)),
+            Test.is_true "1 gal == 8 pt" (Math.approx_eq 1e-12 8.0 (Volume.to_us_pints gal)),
+            Test.is_true "1 gal == 16 cups" (Math.approx_eq 1e-12 16.0 (Volume.to_us_cups gal)),
+            Test.is_true
+              "1 gal == 128 fl oz"
+              (Math.approx_eq 1e-12 128.0 (Volume.to_us_fluid_ounces gal)),
+            Test.is_true
+              "1 gal == 256 tbsp"
+              (Math.approx_eq 1e-12 256.0 (Volume.to_tablespoons gal)),
+            Test.is_true "1 gal == 768 tsp" (Math.approx_eq 1e-9 768.0 (Volume.to_teaspoons gal)),
+            Test.is_true "1 cup == 16 tbsp" (Math.approx_eq 1e-12 16.0 (Volume.to_tablespoons cup)),
+          ]
+        )
+      )
+    )
+  ),
+]
+
+speed_and_angle_tests : List Test.Test
+let speed_and_angle_tests = [
+  Test.test "Speed exact known conversions" (fun () ->
+    expect_ok "kmh" (Speed.kilometers_per_hour 3.6) (fun kmh ->
+      expect_ok "mph" (Speed.miles_per_hour 1.0) (fun mph ->
+        expect_ok "kn" (Speed.knots 1.0) (fun kn ->
+          expect_ok "fps" (Speed.feet_per_second 1.0) (fun fps ->
+            Test.all [
+              Test.is_true
+                "3.6 km/h == 1 m/s"
+                (Math.approx_eq 1e-12 1.0 (Speed.to_meters_per_second kmh)),
+              Test.is_true
+                "1 mph == 0.44704 m/s"
+                (Math.approx_eq 1e-12 0.44704 (Speed.to_meters_per_second mph)),
+              Test.is_true
+                "1 kn == 1.852 km/h"
+                (Math.approx_eq 1e-12 1.852 (Speed.to_kilometers_per_hour kn)),
+              Test.equal 0.3048 (Speed.to_meters_per_second fps),
+              Test.is_true
+                "1 m/s -> km/h"
+                (Math.approx_eq 1e-12 3.6 (Speed.to_kilometers_per_hour kmh)),
+            ]
+          )
+        )
+      )
+    )
+  ),
+  Test.test "Angle conversions and normalize_positive" (fun () ->
+    expect_ok "deg180" (Angle.degrees 180.0) (fun half ->
+      expect_ok "neg90" (Angle.degrees (-90.0)) (fun neg90 ->
+        expect_ok "deg450" (Angle.degrees 450.0) (fun deg450 ->
+          expect_ok "deg360" (Angle.degrees 360.0) (fun deg360 ->
+            expect_ok "neg360" (Angle.degrees (-360.0)) (fun neg360 ->
+              Test.all [
+                Test.is_true
+                  "180 deg == pi rad"
+                  (Math.approx_eq 1e-12 Float.pi (Angle.to_radians half)),
+                Test.is_true "180 deg == 0.5 turn" (Math.approx_eq 1e-12 0.5 (Angle.to_turns half)),
+                Test.is_true
+                  "180 deg == 200 grad"
+                  (Math.approx_eq 1e-12 200.0 (Angle.to_gradians half)),
+                Test.is_true
+                  "-90 deg -> 270 deg"
+                  (Math.approx_eq 1e-12 270.0 (Angle.to_degrees (Angle.normalize_positive neg90))),
+                Test.is_true
+                  "450 deg -> 90 deg"
+                  (Math.approx_eq 1e-12 90.0 (Angle.to_degrees (Angle.normalize_positive deg450))),
+                Test.is_true
+                  "360 deg -> 0 deg"
+                  (Math.approx_eq 1e-12 0.0 (Angle.to_degrees (Angle.normalize_positive deg360))),
+                Test.is_true
+                  "-360 deg -> 0 deg"
+                  (Math.approx_eq 1e-12 0.0 (Angle.to_degrees (Angle.normalize_positive neg360))),
+              ]
+            )
+          )
+        )
+      )
+    )
+  ),
+]
+
+pressure_energy_power_freq_tests : List Test.Test
+let pressure_energy_power_freq_tests = [
+  Test.test "Pressure exact known conversions" (fun () ->
+    expect_ok "atm" (Pressure.atmospheres 1.0) (fun atm ->
+      expect_ok "bar" (Pressure.bars 1.0) (fun bar ->
+        expect_ok "psi" (Pressure.psi 1.0) (fun p_psi ->
+          expect_ok "mmhg" (Pressure.mmhg 760.0) (fun p_mmhg ->
+            Test.all [
+              Test.equal 101325.0 (Pressure.to_pascals atm),
+              Test.equal 101.325 (Pressure.to_kilopascals atm),
+              Test.is_true
+                "1 atm == 1.01325 bar"
+                (Math.approx_eq 1e-12 1.01325 (Pressure.to_bars atm)),
+              Test.equal 100.0 (Pressure.to_kilopascals bar),
+              Test.equal 6894.757293168361 (Pressure.to_pascals p_psi),
+              Test.is_true
+                "1 atm ~ 14.69595 psi"
+                (Math.approx_eq 1e-4 14.69595 (Pressure.to_psi atm)),
+              Test.is_true
+                "760 mmHg ~ 101325 Pa"
+                (Math.approx_eq 0.02 101325.0 (Pressure.to_pascals p_mmhg)),
+              Test.is_true "1 atm ~ 760 mmHg" (Math.approx_eq 1e-3 760.0 (Pressure.to_mmhg atm)),
+            ]
+          )
+        )
+      )
+    )
+  ),
+  Test.test "Energy, Power, and Frequency exact known conversions" (fun () ->
+    expect_ok "kwh" (Energy.kilowatt_hours 1.0) (fun kwh ->
+      expect_ok "kcal" (Energy.kilocalories 1.0) (fun kcal ->
+        expect_ok "btu" (Energy.btu 1.0) (fun b ->
+          expect_ok "mw" (Power.megawatts 1.0) (fun mw ->
+            expect_ok "hp" (Power.horsepower 1.0) (fun hp ->
+              expect_ok "rpm" (Frequency.rpm 60.0) (fun r60 ->
+                expect_ok "ghz" (Frequency.gigahertz 1.0) (fun ghz ->
+                  Test.all [
+                    Test.equal 3600000.0 (Energy.to_joules kwh),
+                    Test.equal 3600.0 (Energy.to_kilojoules kwh),
+                    Test.equal 1000.0 (Energy.to_watt_hours kwh),
+                    Test.equal 4184.0 (Energy.to_joules kcal),
+                    Test.equal 1000.0 (Energy.to_calories kcal),
+                    Test.equal 1055.05585262 (Energy.to_joules b),
+                    Test.equal 1000000.0 (Power.to_watts mw),
+                    Test.equal 1000.0 (Power.to_kilowatts mw),
+                    Test.equal 745.6998715822702 (Power.to_watts hp),
+                    Test.is_true
+                      "60 rpm == 1 Hz"
+                      (Math.approx_eq 1e-12 1.0 (Frequency.to_hertz r60)),
+                    Test.is_true
+                      "1 Hz == 60 rpm"
+                      (Math.approx_eq 1e-12 60.0 (Frequency.to_rpm r60)),
+                    Test.equal 1000.0 (Frequency.to_megahertz ghz),
+                    Test.equal 1000000.0 (Frequency.to_kilohertz ghz),
+                    Test.equal 1000000000.0 (Frequency.to_hertz ghz),
+                  ]
+                )
+              )
+            )
+          )
+        )
+      )
+    )
+  ),
+]
+
+codec_tests : List Test.Test
+let codec_tests = [
+  Test.test "JSON codecs encode SI base units and reject invalid JSON" (fun () ->
+    expect_ok "len" (Length.kilometers 1.5) (fun len ->
+      expect_ok "mass" (Mass.grams 250.0) (fun mass ->
+        expect_ok "freq" (Frequency.rpm 60.0) (fun freq ->
+          let len_str = Result.map Json.stringify (Codec.encode_result Length.json len)
+          Test.all [
+            Test.equal (Ok "1500") len_str,
+            Test.equal (Ok len) (roundtrip_json Length.json len),
+            Test.equal (Ok mass) (roundtrip_json Mass.json mass),
+            Test.equal (Ok freq) (roundtrip_json Frequency.json freq),
+            Test.is_true "rejects string" (Result.is_err (decode_json_str Length.json "\"100\"")),
+            Test.is_true
+              "rejects NaN string"
+              (Result.is_err (decode_json_str Length.json "\"NaN\"")),
+            Test.is_true "rejects null" (Result.is_err (decode_json_str Length.json "null")),
+          ]
+        )
+      )
+    )
+  ),
+]
+
+gen_magnitude : Gen.Gen Float
+let gen_magnitude = Gen.number (-1e6) 1e6
+
+gen_nonzero_scalar : Gen.Gen Float
+let gen_nonzero_scalar =
+  Gen.pair Gen.bool (Gen.number 0.01 1000.0)
+  |> Gen.map (fun (neg, mag) -> if neg then -mag else mag)
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "Length round-trip across miles, kilometers, inches, and nautical miles"
+    gen_magnitude
+    (fun km ->
+      expect_ok "km" (Length.kilometers km) (fun q ->
+        expect_ok "via_miles" (Length.miles (Length.to_miles q)) (fun q_mi ->
+          expect_ok "via_nmi" (Length.nautical_miles (Length.to_nautical_miles q)) (fun q_nmi ->
+            let tol = Float.max 1e-9 (Float.abs km * 1e-11)
+            Test.all [
+              Test.is_true "km -> mi -> km" (Math.approx_eq tol km (Length.to_kilometers q_mi)),
+              Test.is_true "km -> nmi -> km" (Math.approx_eq tol km (Length.to_kilometers q_nmi)),
+            ]
+          )
+        )
+      )
+    ),
+  Test.property
+    "add/sub inverse and additive identity"
+    (Gen.pair gen_magnitude gen_magnitude)
+    (fun (a_val, b_val) ->
+      expect_ok2 "ab" (Length.meters a_val) (Length.meters b_val) (fun a b ->
+        let tol = Float.max 1e-9 ((Float.abs a_val + Float.abs b_val) * 1e-12)
+        Test.all [
+          Test.is_true "sub (add a b) b ~ a" (Units.approx_eq tol a (Units.sub (Units.add a b) b)),
+          Test.equal Units.zero (Units.add a (Units.negate a)),
+          Test.equal a (Units.add a Units.zero),
+        ]
+      )
+    ),
+  Test.property
+    "scale/divide inverse and ratio recovery"
+    (Gen.pair (Gen.number 1.0 1e5) gen_nonzero_scalar)
+    (fun (base_val, factor) ->
+      expect_ok "base" (Mass.kilograms base_val) (fun q ->
+        expect_ok "scaled" (Units.scale factor q) (fun scaled ->
+          expect_ok "divided" (Units.divide factor scaled) (fun restored ->
+            expect_ok "ratio" (Units.ratio scaled q) (fun r ->
+              let q_tol = Float.max 1e-9 (Float.abs base_val * 1e-11)
+              let r_tol = Float.max 1e-9 (Float.abs factor * 1e-11)
+              Test.all [
+                Test.is_true "divide (scale s q) s ~ q" (Units.approx_eq q_tol q restored),
+                Test.is_true "ratio (scale s q) q ~ s" (Math.approx_eq r_tol factor r),
+              ]
+            )
+          )
+        )
+      )
+    ),
+  Test.property
+    "Angle.normalize_positive is in [0, 2*pi) and idempotent"
+    (Gen.number (-1e5) 1e5)
+    (fun deg ->
+      expect_ok "deg" (Angle.degrees deg) (fun a ->
+        let norm = Angle.normalize_positive a
+        let norm2 = Angle.normalize_positive norm
+        let rad = Angle.to_radians norm
+        Test.all [
+          Test.is_true "rad >= 0" (rad >= 0.0),
+          Test.is_true "rad < 2*pi" (rad < 2.0 * Float.pi),
+          Test.is_true "idempotent" (Units.approx_eq 1e-12 norm norm2),
+        ]
+      )
+    ),
+  Test.property "Length JSON codec round-trips finite quantities" gen_magnitude (fun m ->
+    expect_ok "m" (Length.meters m) (fun q ->
+      match roundtrip_json Length.json q with
+      | Ok decoded ->
+        let tol = Float.max 1e-12 (Float.abs m * 1e-14)
+        Test.is_true "json roundtrip" (Units.approx_eq tol q decoded)
+      | Err err -> Test.is_true ("json roundtrip failed: " ++ show err) false
+    )
+  ),
+  Test.property
+    "Volume, Speed, Pressure, Energy, Power, and Frequency round-trip conversions"
+    gen_magnitude
+    (fun v ->
+      let tol = Float.max 1e-8 (Float.abs v * 1e-10)
+      Test.all [
+        expect_ok "vol" (Volume.liters v) (fun q ->
+          expect_ok "gal" (Volume.us_gallons (Volume.to_us_gallons q)) (fun back ->
+            Test.is_true "L -> gal -> L" (Math.approx_eq tol v (Volume.to_liters back))
+          )
+        ),
+        expect_ok "spd" (Speed.kilometers_per_hour v) (fun q ->
+          expect_ok "mph" (Speed.miles_per_hour (Speed.to_miles_per_hour q)) (fun back ->
+            Test.is_true
+              "km/h -> mph -> km/h"
+              (Math.approx_eq tol v (Speed.to_kilometers_per_hour back))
+          )
+        ),
+        expect_ok "prs" (Pressure.bars v) (fun q ->
+          expect_ok "psi" (Pressure.psi (Pressure.to_psi q)) (fun back ->
+            Test.is_true "bar -> psi -> bar" (Math.approx_eq tol v (Pressure.to_bars back))
+          )
+        ),
+        expect_ok "eng" (Energy.kilojoules v) (fun q ->
+          expect_ok "btu" (Energy.btu (Energy.to_btu q)) (fun back ->
+            Test.is_true "kJ -> BTU -> kJ" (Math.approx_eq tol v (Energy.to_kilojoules back))
+          )
+        ),
+        expect_ok "pwr" (Power.kilowatts v) (fun q ->
+          expect_ok "hp" (Power.horsepower (Power.to_horsepower q)) (fun back ->
+            Test.is_true "kW -> hp -> kW" (Math.approx_eq tol v (Power.to_kilowatts back))
+          )
+        ),
+        expect_ok "frq" (Frequency.hertz v) (fun q ->
+          expect_ok "rpm" (Frequency.rpm (Frequency.to_rpm q)) (fun back ->
+            Test.is_true "Hz -> rpm -> Hz" (Math.approx_eq tol v (Frequency.to_hertz back))
+          )
+        ),
+      ]
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "core quantity and instances" core_and_instance_tests,
+  Test.group "length and mass" length_and_mass_tests,
+  Test.group "area and volume" area_and_volume_tests,
+  Test.group "speed and angle" speed_and_angle_tests,
+  Test.group "pressure, energy, power, and frequency" pressure_energy_power_freq_tests,
+  Test.group "json codecs" codec_tests,
+  Test.group "properties" property_tests,
+]

@@ -1,0 +1,404 @@
+/// Affine thermodynamic temperatures (`Temperature`) stored in Kelvin (`>= 0 K`)
+/// and signed temperature differences (`TemperatureDelta`), separating points on
+/// the temperature scale from temperature changes at compile time.
+///
+/// Two `Temperature` values cannot be added together; instead, compute their
+/// difference with `diff` to obtain a `TemperatureDelta` and shift a temperature
+/// with `add_delta`.
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let freezing = Temperature.celsius 0.0
+/// let boiling = Temperature.fahrenheit 212.0
+/// let span =
+///   match (boiling, freezing) with
+///   | (Ok b, Ok f) -> Temperature.delta_to_celsius (Temperature.diff b f)
+///   | _ -> 0.0
+/// ```
+module Flint.Units.Temperature exposing (
+  Temperature,
+  TemperatureDelta,
+  absolute_zero,
+  add_delta,
+  celsius,
+  delta_add,
+  delta_celsius,
+  delta_fahrenheit,
+  delta_json,
+  delta_kelvin,
+  delta_negate,
+  delta_scale,
+  delta_sub,
+  delta_to_celsius,
+  delta_to_fahrenheit,
+  delta_to_kelvin,
+  diff,
+  fahrenheit,
+  json,
+  kelvin,
+  to_celsius,
+  to_fahrenheit,
+  to_kelvin,
+)
+
+import Codec
+import Flint.Internal.UnitsCore as Core
+
+/// A validated point on the absolute thermodynamic temperature scale, stored in
+/// finite Kelvin `>= 0.0`.
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let room = Temperature.celsius 20.0
+/// ```
+opaque type Temperature = Temperature Float
+
+/// A signed finite difference between two temperatures, stored in Kelvin
+/// (identical in magnitude to Celsius differences).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let rise = Temperature.delta_celsius 5.0
+/// ```
+opaque type TemperatureDelta = TemperatureDelta Float
+
+celsius_offset_kelvin : Float
+let celsius_offset_kelvin = 273.15
+
+fahrenheit_freezing_point : Float
+let fahrenheit_freezing_point = 32.0
+
+kelvin_per_fahrenheit_numerator : Float
+let kelvin_per_fahrenheit_numerator = 5.0
+
+kelvin_per_fahrenheit_denominator : Float
+let kelvin_per_fahrenheit_denominator = 9.0
+
+fahrenheit_per_kelvin_numerator : Float
+let fahrenheit_per_kelvin_numerator = 9.0
+
+fahrenheit_per_kelvin_denominator : Float
+let fahrenheit_per_kelvin_denominator = 5.0
+
+max_finite_float : Float
+let max_finite_float = 1.7976931348623157e308
+
+normalize_zero : Float -> Float
+let normalize_zero x = if x == 0.0 then 0.0 else x
+
+saturate_finite : Float -> Float
+let saturate_finite x =
+  if Float.is_finite x then
+    normalize_zero x
+  else if x > 0.0 then
+    max_finite_float
+  else
+    -max_finite_float
+
+instance Eq Temperature =
+  let eq (Temperature a) (Temperature b) = a == b
+
+instance Ord Temperature =
+  let compare (Temperature a) (Temperature b) = compare a b
+
+instance Hash Temperature =
+  let hash (Temperature a) = hash a
+
+instance Show Temperature =
+  let show (Temperature k) = "Temperature(" ++ Float.to_string k ++ " K)"
+
+instance Display Temperature =
+  let display (Temperature k) = Float.to_string k ++ " K"
+
+instance Eq TemperatureDelta =
+  let eq (TemperatureDelta a) (TemperatureDelta b) = a == b
+
+instance Ord TemperatureDelta =
+  let compare (TemperatureDelta a) (TemperatureDelta b) = compare a b
+
+instance Hash TemperatureDelta =
+  let hash (TemperatureDelta a) = hash a
+
+instance Show TemperatureDelta =
+  let show (TemperatureDelta dk) = "TemperatureDelta(" ++ Float.to_string dk ++ " K)"
+
+instance Display TemperatureDelta =
+  let display (TemperatureDelta dk) = Float.to_string dk ++ " K"
+
+/// Absolute zero (`0 K`, `-273.15 °C`, `-459.67 °F`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let k = Temperature.to_kelvin Temperature.absolute_zero
+/// ```
+absolute_zero : Temperature
+let absolute_zero = Temperature 0.0
+
+/// Constructs a `Temperature` from Kelvin (`K`), rejecting non-finite values
+/// with `NonFiniteValue` and values below `0 K` with `BelowAbsoluteZero`.
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let t = Temperature.kelvin 273.15
+/// ```
+kelvin : Float -> Result Core.UnitError Temperature
+let kelvin k =
+  if not (Float.is_finite k) then
+    Err Core.NonFiniteValue
+  else if k < 0.0 then
+    Err (Core.BelowAbsoluteZero k)
+  else
+    Ok (Temperature (normalize_zero k))
+
+/// Constructs a `Temperature` from Celsius (`°C`), rejecting non-finite values
+/// and temperatures below `-273.15 °C`.
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let freezing = Temperature.celsius 0.0
+/// ```
+celsius : Float -> Result Core.UnitError Temperature
+let celsius c =
+  if Float.is_finite c then kelvin (c + celsius_offset_kelvin) else Err Core.NonFiniteValue
+
+/// Constructs a `Temperature` from Fahrenheit (`°F`), rejecting non-finite
+/// values and temperatures below `-459.67 °F`.
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let freezing = Temperature.fahrenheit 32.0
+/// ```
+fahrenheit : Float -> Result Core.UnitError Temperature
+let fahrenheit f =
+  if not (Float.is_finite f) then
+    Err Core.NonFiniteValue
+  else
+    let k =
+      ((f - fahrenheit_freezing_point) * kelvin_per_fahrenheit_numerator)
+        / kelvin_per_fahrenheit_denominator
+        + celsius_offset_kelvin
+    kelvin k
+
+/// Extracts the temperature in Kelvin (`K`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let k = Result.map Temperature.to_kelvin (Temperature.celsius 0.0)
+/// ```
+to_kelvin : Temperature -> Float
+let to_kelvin (Temperature k) = k
+
+/// Extracts the temperature in Celsius (`°C`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let c = Result.map Temperature.to_celsius (Temperature.fahrenheit 212.0)
+/// ```
+to_celsius : Temperature -> Float
+let to_celsius (Temperature k) = normalize_zero (k - celsius_offset_kelvin)
+
+/// Extracts the temperature in Fahrenheit (`°F`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let f = Result.map Temperature.to_fahrenheit (Temperature.celsius 100.0)
+/// ```
+to_fahrenheit : Temperature -> Float
+let to_fahrenheit (Temperature k) =
+  normalize_zero
+    (((k - celsius_offset_kelvin) * fahrenheit_per_kelvin_numerator)
+      / fahrenheit_per_kelvin_denominator
+      + fahrenheit_freezing_point)
+
+/// Constructs a signed `TemperatureDelta` from a Kelvin difference (`ΔK`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let d = Temperature.delta_kelvin 10.0
+/// ```
+delta_kelvin : Float -> Result Core.UnitError TemperatureDelta
+let delta_kelvin dk =
+  if Float.is_finite dk then Ok (TemperatureDelta (normalize_zero dk)) else Err Core.NonFiniteValue
+
+/// Constructs a signed `TemperatureDelta` from a Celsius difference (`Δ°C`, equal in magnitude to `ΔK`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let d = Temperature.delta_celsius (-5.0)
+/// ```
+delta_celsius : Float -> Result Core.UnitError TemperatureDelta
+let delta_celsius = delta_kelvin
+
+/// Constructs a signed `TemperatureDelta` from a Fahrenheit difference (`Δ°F = (5/9) ΔK`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let d = Temperature.delta_fahrenheit 18.0
+/// ```
+delta_fahrenheit : Float -> Result Core.UnitError TemperatureDelta
+let delta_fahrenheit df =
+  if Float.is_finite df then
+    delta_kelvin ((df * kelvin_per_fahrenheit_numerator) / kelvin_per_fahrenheit_denominator)
+  else
+    Err Core.NonFiniteValue
+
+/// Extracts a `TemperatureDelta` in Kelvin (`ΔK`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let dk = Result.map Temperature.delta_to_kelvin (Temperature.delta_fahrenheit 18.0)
+/// ```
+delta_to_kelvin : TemperatureDelta -> Float
+let delta_to_kelvin (TemperatureDelta dk) = dk
+
+/// Extracts a `TemperatureDelta` in Celsius (`Δ°C`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let dc = Result.map Temperature.delta_to_celsius (Temperature.delta_kelvin 10.0)
+/// ```
+delta_to_celsius : TemperatureDelta -> Float
+let delta_to_celsius (TemperatureDelta dk) = dk
+
+/// Extracts a `TemperatureDelta` in Fahrenheit (`Δ°F = (9/5) ΔK`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let df = Result.map Temperature.delta_to_fahrenheit (Temperature.delta_celsius 10.0)
+/// ```
+delta_to_fahrenheit : TemperatureDelta -> Float
+let delta_to_fahrenheit (TemperatureDelta dk) =
+  normalize_zero ((dk * fahrenheit_per_kelvin_numerator) / fahrenheit_per_kelvin_denominator)
+
+/// Adds two `TemperatureDelta` values (`a + b`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let sum =
+///   match (Temperature.delta_celsius 4.0, Temperature.delta_celsius 6.0) with
+///   | (Ok a, Ok b) -> Temperature.delta_to_celsius (Temperature.delta_add a b)
+///   | _ -> 0.0
+/// ```
+delta_add : TemperatureDelta -> TemperatureDelta -> TemperatureDelta
+let delta_add (TemperatureDelta a) (TemperatureDelta b) = TemperatureDelta (saturate_finite (a + b))
+
+/// Subtracts the second `TemperatureDelta` from the first (`a - b`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let diff =
+///   match (Temperature.delta_celsius 10.0, Temperature.delta_celsius 3.0) with
+///   | (Ok a, Ok b) -> Temperature.delta_to_celsius (Temperature.delta_sub a b)
+///   | _ -> 0.0
+/// ```
+delta_sub : TemperatureDelta -> TemperatureDelta -> TemperatureDelta
+let delta_sub (TemperatureDelta a) (TemperatureDelta b) = TemperatureDelta (saturate_finite (a - b))
+
+/// Negates a `TemperatureDelta` (`-d`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let drop = Result.map Temperature.delta_negate (Temperature.delta_celsius 5.0)
+/// ```
+delta_negate : TemperatureDelta -> TemperatureDelta
+let delta_negate (TemperatureDelta dk) = TemperatureDelta (normalize_zero (-dk))
+
+/// Scales a `TemperatureDelta` by a finite scalar `factor` (`d * factor`).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let doubled = Temperature.delta_celsius 5.0 |> Result.bind (Temperature.delta_scale 2.0)
+/// ```
+delta_scale : Float -> TemperatureDelta -> Result Core.UnitError TemperatureDelta
+let delta_scale factor (TemperatureDelta dk) =
+  if Float.is_finite factor then delta_kelvin (dk * factor) else Err Core.NonFiniteValue
+
+/// Shifts a `Temperature` by a signed `TemperatureDelta`, rejecting any result
+/// below absolute zero (`< 0 K`) with `BelowAbsoluteZero` or overflow with
+/// `NonFiniteValue`.
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let warmed =
+///   match (Temperature.delta_celsius 15.0, Temperature.celsius 20.0) with
+///   | (Ok d, Ok t) -> Temperature.add_delta d t
+///   | (Err err, _) -> Err err
+///   | (_, Err err) -> Err err
+/// ```
+add_delta : TemperatureDelta -> Temperature -> Result Core.UnitError Temperature
+let add_delta (TemperatureDelta dk) (Temperature k) = kelvin (k + dk)
+
+/// Computes the signed `TemperatureDelta` from `b` to `a` (`a - b` in Kelvin).
+///
+/// ```flick
+/// import Flint.Units.Temperature as Temperature
+///
+/// let rise =
+///   match (Temperature.celsius 100.0, Temperature.celsius 0.0) with
+///   | (Ok high, Ok low) -> Temperature.delta_to_celsius (Temperature.diff high low)
+///   | _ -> 0.0
+/// ```
+diff : Temperature -> Temperature -> TemperatureDelta
+let diff (Temperature a) (Temperature b) = TemperatureDelta (normalize_zero (a - b))
+
+/// Canonical JSON codec encoding and decoding a `Temperature` as a finite JSON
+/// number in Kelvin (`>= 0 K`), rejecting negative values during decoding.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Temperature as Temperature
+///
+/// let encoded = Temperature.celsius 25.0 |> Result.map (Codec.encode_result Temperature.json)
+/// ```
+json : PureCodec Json Temperature
+let json =
+  Codec.transform_result
+    (fun k ->
+      match kelvin k with
+      | Ok temp -> Ok temp
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    to_kelvin
+    Float.json_finite
+
+/// Canonical JSON codec encoding and decoding a `TemperatureDelta` as a finite
+/// JSON number in Kelvin (`ΔK`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Temperature as Temperature
+///
+/// let encoded =
+///   Temperature.delta_celsius (-3.5) |> Result.map (Codec.encode_result Temperature.delta_json)
+/// ```
+delta_json : PureCodec Json TemperatureDelta
+let delta_json =
+  Codec.transform_result
+    (fun dk ->
+      match delta_kelvin dk with
+      | Ok delta -> Ok delta
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    delta_to_kelvin
+    Float.json_finite

@@ -1,0 +1,285 @@
+/// Volume quantities stored in canonical SI cubic meters (`m³`), with
+/// constructors, conversions across metric and US liquid customary scales, and
+/// a canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let jug = Volume.us_gallons 1.0
+/// let in_liters = Result.map Volume.to_liters jug
+/// ```
+module Flint.Units.Volume exposing (
+  Volume,
+  cubic_meters,
+  json,
+  liters,
+  milliliters,
+  tablespoons,
+  teaspoons,
+  to_cubic_meters,
+  to_liters,
+  to_milliliters,
+  to_tablespoons,
+  to_teaspoons,
+  to_us_cups,
+  to_us_fluid_ounces,
+  to_us_gallons,
+  to_us_pints,
+  to_us_quarts,
+  us_cups,
+  us_fluid_ounces,
+  us_gallons,
+  us_pints,
+  us_quarts,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for volume quantities (canonical SI unit: cubic meter).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Volume as Volume
+///
+/// let tank : Result Units.UnitError (Units.Quantity Volume.Volume) = Volume.liters 50.0
+/// ```
+type Volume
+
+cubic_meters_per_liter : Float
+let cubic_meters_per_liter = 0.001
+
+cubic_meters_per_milliliter : Float
+let cubic_meters_per_milliliter = 1e-6
+
+cubic_meters_per_us_gallon : Float
+let cubic_meters_per_us_gallon = 0.003785411784
+
+cubic_meters_per_us_quart : Float
+let cubic_meters_per_us_quart = 0.000946352946
+
+cubic_meters_per_us_pint : Float
+let cubic_meters_per_us_pint = 0.000473176473
+
+cubic_meters_per_us_cup : Float
+let cubic_meters_per_us_cup = 0.0002365882365
+
+cubic_meters_per_us_fluid_ounce : Float
+let cubic_meters_per_us_fluid_ounce = 0.0000295735295625
+
+cubic_meters_per_tablespoon : Float
+let cubic_meters_per_tablespoon = 0.00001478676478125
+
+cubic_meters_per_teaspoon : Float
+let cubic_meters_per_teaspoon = 0.00000492892159375
+
+/// Constructs a volume quantity from cubic meters (`m³`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.cubic_meters 1.0
+/// ```
+cubic_meters : Float -> Result Core.UnitError (Core.Quantity Volume)
+let cubic_meters = Core.from_si
+
+/// Constructs a volume quantity from liters (`1 L = 0.001 m³`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.liters 2.0
+/// ```
+liters : Float -> Result Core.UnitError (Core.Quantity Volume)
+let liters = Core.from_scaled cubic_meters_per_liter
+
+/// Constructs a volume quantity from milliliters (`1 mL = 1e-6 m³`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.milliliters 500.0
+/// ```
+milliliters : Float -> Result Core.UnitError (Core.Quantity Volume)
+let milliliters = Core.from_scaled cubic_meters_per_milliliter
+
+/// Constructs a volume quantity from US liquid gallons (`1 gal = 231 in³ = 0.003785411784 m³`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.us_gallons 1.0
+/// ```
+us_gallons : Float -> Result Core.UnitError (Core.Quantity Volume)
+let us_gallons = Core.from_scaled cubic_meters_per_us_gallon
+
+/// Constructs a volume quantity from US liquid quarts (`1 qt = 1/4 US gal`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.us_quarts 4.0
+/// ```
+us_quarts : Float -> Result Core.UnitError (Core.Quantity Volume)
+let us_quarts = Core.from_scaled cubic_meters_per_us_quart
+
+/// Constructs a volume quantity from US liquid pints (`1 pt = 1/8 US gal`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.us_pints 2.0
+/// ```
+us_pints : Float -> Result Core.UnitError (Core.Quantity Volume)
+let us_pints = Core.from_scaled cubic_meters_per_us_pint
+
+/// Constructs a volume quantity from US customary cups (`1 cup = 1/16 US gal`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.us_cups 4.0
+/// ```
+us_cups : Float -> Result Core.UnitError (Core.Quantity Volume)
+let us_cups = Core.from_scaled cubic_meters_per_us_cup
+
+/// Constructs a volume quantity from US fluid ounces (`1 fl oz = 1/128 US gal`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.us_fluid_ounces 8.0
+/// ```
+us_fluid_ounces : Float -> Result Core.UnitError (Core.Quantity Volume)
+let us_fluid_ounces = Core.from_scaled cubic_meters_per_us_fluid_ounce
+
+/// Constructs a volume quantity from US tablespoons (`1 tbsp = 1/2 US fl oz`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.tablespoons 2.0
+/// ```
+tablespoons : Float -> Result Core.UnitError (Core.Quantity Volume)
+let tablespoons = Core.from_scaled cubic_meters_per_tablespoon
+
+/// Constructs a volume quantity from US teaspoons (`1 tsp = 1/3 US tbsp`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let v = Volume.teaspoons 3.0
+/// ```
+teaspoons : Float -> Result Core.UnitError (Core.Quantity Volume)
+let teaspoons = Core.from_scaled cubic_meters_per_teaspoon
+
+/// Extracts the volume in cubic meters (`m³`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let m3 = Result.map Volume.to_cubic_meters (Volume.liters 1000.0)
+/// ```
+to_cubic_meters : Core.Quantity Volume -> Float
+let to_cubic_meters = Core.to_si
+
+/// Extracts the volume in liters (`L`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let l = Result.map Volume.to_liters (Volume.milliliters 1500.0)
+/// ```
+to_liters : Core.Quantity Volume -> Float
+let to_liters = Core.to_scaled cubic_meters_per_liter
+
+/// Extracts the volume in milliliters (`mL`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let ml = Result.map Volume.to_milliliters (Volume.liters 0.25)
+/// ```
+to_milliliters : Core.Quantity Volume -> Float
+let to_milliliters = Core.to_scaled cubic_meters_per_milliliter
+
+/// Extracts the volume in US liquid gallons (`gal`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let gal = Result.map Volume.to_us_gallons (Volume.us_quarts 4.0)
+/// ```
+to_us_gallons : Core.Quantity Volume -> Float
+let to_us_gallons = Core.to_scaled cubic_meters_per_us_gallon
+
+/// Extracts the volume in US liquid quarts (`qt`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let qt = Result.map Volume.to_us_quarts (Volume.us_gallons 1.0)
+/// ```
+to_us_quarts : Core.Quantity Volume -> Float
+let to_us_quarts = Core.to_scaled cubic_meters_per_us_quart
+
+/// Extracts the volume in US liquid pints (`pt`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let pt = Result.map Volume.to_us_pints (Volume.us_quarts 1.0)
+/// ```
+to_us_pints : Core.Quantity Volume -> Float
+let to_us_pints = Core.to_scaled cubic_meters_per_us_pint
+
+/// Extracts the volume in US customary cups.
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let cups = Result.map Volume.to_us_cups (Volume.us_pints 1.0)
+/// ```
+to_us_cups : Core.Quantity Volume -> Float
+let to_us_cups = Core.to_scaled cubic_meters_per_us_cup
+
+/// Extracts the volume in US fluid ounces (`fl oz`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let floz = Result.map Volume.to_us_fluid_ounces (Volume.us_cups 1.0)
+/// ```
+to_us_fluid_ounces : Core.Quantity Volume -> Float
+let to_us_fluid_ounces = Core.to_scaled cubic_meters_per_us_fluid_ounce
+
+/// Extracts the volume in US tablespoons (`tbsp`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let tbsp = Result.map Volume.to_tablespoons (Volume.us_fluid_ounces 1.0)
+/// ```
+to_tablespoons : Core.Quantity Volume -> Float
+let to_tablespoons = Core.to_scaled cubic_meters_per_tablespoon
+
+/// Extracts the volume in US teaspoons (`tsp`).
+///
+/// ```flick
+/// import Flint.Units.Volume as Volume
+///
+/// let tsp = Result.map Volume.to_teaspoons (Volume.tablespoons 1.0)
+/// ```
+to_teaspoons : Core.Quantity Volume -> Float
+let to_teaspoons = Core.to_scaled cubic_meters_per_teaspoon
+
+/// Canonical JSON codec encoding and decoding `Quantity Volume` as a finite
+/// JSON number in cubic meters (`m³`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Volume as Volume
+///
+/// let encoded = Volume.liters 5.0 |> Result.map (Codec.encode_result Volume.json)
+/// ```
+json : PureCodec Json (Core.Quantity Volume)
+let json = Core.si_json

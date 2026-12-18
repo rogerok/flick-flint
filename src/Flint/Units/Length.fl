@@ -1,0 +1,260 @@
+/// Length quantities stored in canonical SI meters (`m`), with constructors,
+/// conversions across metric, imperial, and nautical scales, and a canonical
+/// JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let run = Length.kilometers 5.0
+/// let in_miles = Result.map Length.to_miles run
+/// ```
+module Flint.Units.Length exposing (
+  Length,
+  centimeters,
+  feet,
+  inches,
+  json,
+  kilometers,
+  meters,
+  miles,
+  millimeters,
+  nautical_miles,
+  to_centimeters,
+  to_feet,
+  to_inches,
+  to_kilometers,
+  to_meters,
+  to_miles,
+  to_millimeters,
+  to_nautical_miles,
+  to_yards,
+  yards,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for length quantities (canonical SI unit: meter).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let span : Result Units.UnitError (Units.Quantity Length.Length) = Length.meters 42.0
+/// ```
+type Length
+
+meters_per_kilometer : Float
+let meters_per_kilometer = 1000.0
+
+meters_per_centimeter : Float
+let meters_per_centimeter = 0.01
+
+meters_per_millimeter : Float
+let meters_per_millimeter = 0.001
+
+meters_per_inch : Float
+let meters_per_inch = 0.0254
+
+meters_per_foot : Float
+let meters_per_foot = 0.3048
+
+meters_per_yard : Float
+let meters_per_yard = 0.9144
+
+meters_per_mile : Float
+let meters_per_mile = 1609.344
+
+meters_per_nautical_mile : Float
+let meters_per_nautical_mile = 1852.0
+
+/// Constructs a length quantity from meters (`m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.meters 100.0
+/// ```
+meters : Float -> Result Core.UnitError (Core.Quantity Length)
+let meters = Core.from_si
+
+/// Constructs a length quantity from kilometers (`1 km = 1000 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.kilometers 1.5
+/// ```
+kilometers : Float -> Result Core.UnitError (Core.Quantity Length)
+let kilometers = Core.from_scaled meters_per_kilometer
+
+/// Constructs a length quantity from centimeters (`1 cm = 0.01 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.centimeters 250.0
+/// ```
+centimeters : Float -> Result Core.UnitError (Core.Quantity Length)
+let centimeters = Core.from_scaled meters_per_centimeter
+
+/// Constructs a length quantity from millimeters (`1 mm = 0.001 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.millimeters 500.0
+/// ```
+millimeters : Float -> Result Core.UnitError (Core.Quantity Length)
+let millimeters = Core.from_scaled meters_per_millimeter
+
+/// Constructs a length quantity from international statute miles (`1 mi = 1609.344 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.miles 1.0
+/// ```
+miles : Float -> Result Core.UnitError (Core.Quantity Length)
+let miles = Core.from_scaled meters_per_mile
+
+/// Constructs a length quantity from international yards (`1 yd = 0.9144 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.yards 10.0
+/// ```
+yards : Float -> Result Core.UnitError (Core.Quantity Length)
+let yards = Core.from_scaled meters_per_yard
+
+/// Constructs a length quantity from international feet (`1 ft = 0.3048 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.feet 6.0
+/// ```
+feet : Float -> Result Core.UnitError (Core.Quantity Length)
+let feet = Core.from_scaled meters_per_foot
+
+/// Constructs a length quantity from international inches (`1 in = 0.0254 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.inches 12.0
+/// ```
+inches : Float -> Result Core.UnitError (Core.Quantity Length)
+let inches = Core.from_scaled meters_per_inch
+
+/// Constructs a length quantity from international nautical miles (`1 nmi = 1852 m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let d = Length.nautical_miles 1.0
+/// ```
+nautical_miles : Float -> Result Core.UnitError (Core.Quantity Length)
+let nautical_miles = Core.from_scaled meters_per_nautical_mile
+
+/// Extracts the length in meters (`m`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let m = Result.map Length.to_meters (Length.kilometers 1.0)
+/// ```
+to_meters : Core.Quantity Length -> Float
+let to_meters = Core.to_si
+
+/// Extracts the length in kilometers (`km`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let km = Result.map Length.to_kilometers (Length.meters 1500.0)
+/// ```
+to_kilometers : Core.Quantity Length -> Float
+let to_kilometers = Core.to_scaled meters_per_kilometer
+
+/// Extracts the length in centimeters (`cm`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let cm = Result.map Length.to_centimeters (Length.meters 1.25)
+/// ```
+to_centimeters : Core.Quantity Length -> Float
+let to_centimeters = Core.to_scaled meters_per_centimeter
+
+/// Extracts the length in millimeters (`mm`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let mm = Result.map Length.to_millimeters (Length.inches 1.0)
+/// ```
+to_millimeters : Core.Quantity Length -> Float
+let to_millimeters = Core.to_scaled meters_per_millimeter
+
+/// Extracts the length in international statute miles (`mi`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let mi = Result.map Length.to_miles (Length.meters 1609.344)
+/// ```
+to_miles : Core.Quantity Length -> Float
+let to_miles = Core.to_scaled meters_per_mile
+
+/// Extracts the length in international yards (`yd`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let yd = Result.map Length.to_yards (Length.feet 3.0)
+/// ```
+to_yards : Core.Quantity Length -> Float
+let to_yards = Core.to_scaled meters_per_yard
+
+/// Extracts the length in international feet (`ft`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let ft = Result.map Length.to_feet (Length.yards 1.0)
+/// ```
+to_feet : Core.Quantity Length -> Float
+let to_feet = Core.to_scaled meters_per_foot
+
+/// Extracts the length in international inches (`in`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let ins = Result.map Length.to_inches (Length.feet 1.0)
+/// ```
+to_inches : Core.Quantity Length -> Float
+let to_inches = Core.to_scaled meters_per_inch
+
+/// Extracts the length in international nautical miles (`nmi`).
+///
+/// ```flick
+/// import Flint.Units.Length as Length
+///
+/// let nmi = Result.map Length.to_nautical_miles (Length.meters 1852.0)
+/// ```
+to_nautical_miles : Core.Quantity Length -> Float
+let to_nautical_miles = Core.to_scaled meters_per_nautical_mile
+
+/// Canonical JSON codec encoding and decoding `Quantity Length` as a finite
+/// JSON number in meters (`m`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Length as Length
+///
+/// let encoded = Length.kilometers 2.0 |> Result.map (Codec.encode_result Length.json)
+/// ```
+json : PureCodec Json (Core.Quantity Length)
+let json = Core.si_json

@@ -1,0 +1,210 @@
+/// Area quantities stored in canonical SI square meters (`m²`), with
+/// constructors, conversions across metric and imperial land scales, and a
+/// canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let field = Area.hectares 2.0
+/// let in_acres = Result.map Area.to_acres field
+/// ```
+module Flint.Units.Area exposing (
+  Area,
+  acres,
+  hectares,
+  json,
+  square_feet,
+  square_kilometers,
+  square_meters,
+  square_miles,
+  square_yards,
+  to_acres,
+  to_hectares,
+  to_square_feet,
+  to_square_kilometers,
+  to_square_meters,
+  to_square_miles,
+  to_square_yards,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for area quantities (canonical SI unit: square meter).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Area as Area
+///
+/// let plot : Result Units.UnitError (Units.Quantity Area.Area) = Area.square_meters 250.0
+/// ```
+type Area
+
+sq_meters_per_sq_kilometer : Float
+let sq_meters_per_sq_kilometer = 1000000.0
+
+sq_meters_per_hectare : Float
+let sq_meters_per_hectare = 10000.0
+
+sq_meters_per_acre : Float
+let sq_meters_per_acre = 4046.8564224
+
+sq_meters_per_sq_foot : Float
+let sq_meters_per_sq_foot = 0.09290304
+
+sq_meters_per_sq_yard : Float
+let sq_meters_per_sq_yard = 0.83612736
+
+sq_meters_per_sq_mile : Float
+let sq_meters_per_sq_mile = 2589988.110336
+
+/// Constructs an area quantity from square meters (`m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let a = Area.square_meters 100.0
+/// ```
+square_meters : Float -> Result Core.UnitError (Core.Quantity Area)
+let square_meters = Core.from_si
+
+/// Constructs an area quantity from square kilometers (`1 km² = 1e6 m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let a = Area.square_kilometers 1.0
+/// ```
+square_kilometers : Float -> Result Core.UnitError (Core.Quantity Area)
+let square_kilometers = Core.from_scaled sq_meters_per_sq_kilometer
+
+/// Constructs an area quantity from hectares (`1 ha = 10000 m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let a = Area.hectares 2.5
+/// ```
+hectares : Float -> Result Core.UnitError (Core.Quantity Area)
+let hectares = Core.from_scaled sq_meters_per_hectare
+
+/// Constructs an area quantity from international acres (`1 ac = 4046.8564224 m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let a = Area.acres 1.0
+/// ```
+acres : Float -> Result Core.UnitError (Core.Quantity Area)
+let acres = Core.from_scaled sq_meters_per_acre
+
+/// Constructs an area quantity from international square feet (`1 ft² = 0.09290304 m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let a = Area.square_feet 1000.0
+/// ```
+square_feet : Float -> Result Core.UnitError (Core.Quantity Area)
+let square_feet = Core.from_scaled sq_meters_per_sq_foot
+
+/// Constructs an area quantity from international square yards (`1 yd² = 0.83612736 m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let a = Area.square_yards 9.0
+/// ```
+square_yards : Float -> Result Core.UnitError (Core.Quantity Area)
+let square_yards = Core.from_scaled sq_meters_per_sq_yard
+
+/// Constructs an area quantity from international square miles (`1 mi² = 2589988.110336 m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let a = Area.square_miles 1.0
+/// ```
+square_miles : Float -> Result Core.UnitError (Core.Quantity Area)
+let square_miles = Core.from_scaled sq_meters_per_sq_mile
+
+/// Extracts the area in square meters (`m²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let sqm = Result.map Area.to_square_meters (Area.hectares 1.0)
+/// ```
+to_square_meters : Core.Quantity Area -> Float
+let to_square_meters = Core.to_si
+
+/// Extracts the area in square kilometers (`km²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let sqkm = Result.map Area.to_square_kilometers (Area.hectares 100.0)
+/// ```
+to_square_kilometers : Core.Quantity Area -> Float
+let to_square_kilometers = Core.to_scaled sq_meters_per_sq_kilometer
+
+/// Extracts the area in hectares (`ha`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let ha = Result.map Area.to_hectares (Area.square_meters 10000.0)
+/// ```
+to_hectares : Core.Quantity Area -> Float
+let to_hectares = Core.to_scaled sq_meters_per_hectare
+
+/// Extracts the area in international acres (`ac`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let ac = Result.map Area.to_acres (Area.square_miles 1.0)
+/// ```
+to_acres : Core.Quantity Area -> Float
+let to_acres = Core.to_scaled sq_meters_per_acre
+
+/// Extracts the area in international square feet (`ft²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let sqft = Result.map Area.to_square_feet (Area.square_yards 1.0)
+/// ```
+to_square_feet : Core.Quantity Area -> Float
+let to_square_feet = Core.to_scaled sq_meters_per_sq_foot
+
+/// Extracts the area in international square yards (`yd²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let sqyd = Result.map Area.to_square_yards (Area.square_feet 9.0)
+/// ```
+to_square_yards : Core.Quantity Area -> Float
+let to_square_yards = Core.to_scaled sq_meters_per_sq_yard
+
+/// Extracts the area in international square miles (`mi²`).
+///
+/// ```flick
+/// import Flint.Units.Area as Area
+///
+/// let sqmi = Result.map Area.to_square_miles (Area.acres 640.0)
+/// ```
+to_square_miles : Core.Quantity Area -> Float
+let to_square_miles = Core.to_scaled sq_meters_per_sq_mile
+
+/// Canonical JSON codec encoding and decoding `Quantity Area` as a finite JSON
+/// number in square meters (`m²`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Area as Area
+///
+/// let encoded = Area.hectares 1.0 |> Result.map (Codec.encode_result Area.json)
+/// ```
+json : PureCodec Json (Core.Quantity Area)
+let json = Core.si_json

@@ -1,0 +1,209 @@
+/// Mass quantities stored in canonical SI kilograms (`kg`), with constructors,
+/// conversions across metric and avoirdupois scales, and a canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let parcel = Mass.kilograms 2.5
+/// let in_pounds = Result.map Mass.to_pounds parcel
+/// ```
+module Flint.Units.Mass exposing (
+  Mass,
+  grams,
+  json,
+  kilograms,
+  metric_tons,
+  milligrams,
+  ounces,
+  pounds,
+  stones,
+  to_grams,
+  to_kilograms,
+  to_metric_tons,
+  to_milligrams,
+  to_ounces,
+  to_pounds,
+  to_stones,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for mass quantities (canonical SI unit: kilogram).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Mass as Mass
+///
+/// let weight : Result Units.UnitError (Units.Quantity Mass.Mass) = Mass.kilograms 1.0
+/// ```
+type Mass
+
+kilograms_per_gram : Float
+let kilograms_per_gram = 0.001
+
+kilograms_per_milligram : Float
+let kilograms_per_milligram = 1e-6
+
+kilograms_per_metric_ton : Float
+let kilograms_per_metric_ton = 1000.0
+
+kilograms_per_pound : Float
+let kilograms_per_pound = 0.45359237
+
+kilograms_per_ounce : Float
+let kilograms_per_ounce = 0.028349523125
+
+kilograms_per_stone : Float
+let kilograms_per_stone = 6.35029318
+
+/// Constructs a mass quantity from kilograms (`kg`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let m = Mass.kilograms 5.0
+/// ```
+kilograms : Float -> Result Core.UnitError (Core.Quantity Mass)
+let kilograms = Core.from_si
+
+/// Constructs a mass quantity from grams (`1 g = 0.001 kg`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let m = Mass.grams 500.0
+/// ```
+grams : Float -> Result Core.UnitError (Core.Quantity Mass)
+let grams = Core.from_scaled kilograms_per_gram
+
+/// Constructs a mass quantity from milligrams (`1 mg = 1e-6 kg`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let m = Mass.milligrams 250.0
+/// ```
+milligrams : Float -> Result Core.UnitError (Core.Quantity Mass)
+let milligrams = Core.from_scaled kilograms_per_milligram
+
+/// Constructs a mass quantity from metric tons / tonnes (`1 t = 1000 kg`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let m = Mass.metric_tons 1.5
+/// ```
+metric_tons : Float -> Result Core.UnitError (Core.Quantity Mass)
+let metric_tons = Core.from_scaled kilograms_per_metric_ton
+
+/// Constructs a mass quantity from international avoirdupois pounds (`1 lb = 0.45359237 kg`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let m = Mass.pounds 10.0
+/// ```
+pounds : Float -> Result Core.UnitError (Core.Quantity Mass)
+let pounds = Core.from_scaled kilograms_per_pound
+
+/// Constructs a mass quantity from international avoirdupois ounces (`1 oz = 1/16 lb`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let m = Mass.ounces 16.0
+/// ```
+ounces : Float -> Result Core.UnitError (Core.Quantity Mass)
+let ounces = Core.from_scaled kilograms_per_ounce
+
+/// Constructs a mass quantity from imperial stones (`1 st = 14 lb`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let m = Mass.stones 1.0
+/// ```
+stones : Float -> Result Core.UnitError (Core.Quantity Mass)
+let stones = Core.from_scaled kilograms_per_stone
+
+/// Extracts the mass in kilograms (`kg`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let kg = Result.map Mass.to_kilograms (Mass.grams 1000.0)
+/// ```
+to_kilograms : Core.Quantity Mass -> Float
+let to_kilograms = Core.to_si
+
+/// Extracts the mass in grams (`g`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let g = Result.map Mass.to_grams (Mass.kilograms 0.5)
+/// ```
+to_grams : Core.Quantity Mass -> Float
+let to_grams = Core.to_scaled kilograms_per_gram
+
+/// Extracts the mass in milligrams (`mg`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let mg = Result.map Mass.to_milligrams (Mass.grams 1.0)
+/// ```
+to_milligrams : Core.Quantity Mass -> Float
+let to_milligrams = Core.to_scaled kilograms_per_milligram
+
+/// Extracts the mass in metric tons / tonnes (`t`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let t = Result.map Mass.to_metric_tons (Mass.kilograms 2000.0)
+/// ```
+to_metric_tons : Core.Quantity Mass -> Float
+let to_metric_tons = Core.to_scaled kilograms_per_metric_ton
+
+/// Extracts the mass in international avoirdupois pounds (`lb`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let lb = Result.map Mass.to_pounds (Mass.ounces 16.0)
+/// ```
+to_pounds : Core.Quantity Mass -> Float
+let to_pounds = Core.to_scaled kilograms_per_pound
+
+/// Extracts the mass in international avoirdupois ounces (`oz`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let oz = Result.map Mass.to_ounces (Mass.pounds 1.0)
+/// ```
+to_ounces : Core.Quantity Mass -> Float
+let to_ounces = Core.to_scaled kilograms_per_ounce
+
+/// Extracts the mass in imperial stones (`st`).
+///
+/// ```flick
+/// import Flint.Units.Mass as Mass
+///
+/// let st = Result.map Mass.to_stones (Mass.pounds 14.0)
+/// ```
+to_stones : Core.Quantity Mass -> Float
+let to_stones = Core.to_scaled kilograms_per_stone
+
+/// Canonical JSON codec encoding and decoding `Quantity Mass` as a finite
+/// JSON number in kilograms (`kg`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Mass as Mass
+///
+/// let encoded = Mass.kilograms 3.0 |> Result.map (Codec.encode_result Mass.json)
+/// ```
+json : PureCodec Json (Core.Quantity Mass)
+let json = Core.si_json

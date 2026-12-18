@@ -1,0 +1,163 @@
+/// Frequency quantities stored in canonical SI hertz (`Hz`), with constructors,
+/// conversions across metric frequency prefixes and revolutions per minute
+/// (`rpm`), and a canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let spindle = Frequency.rpm 3600.0
+/// let in_hz = Result.map Frequency.to_hertz spindle
+/// ```
+module Flint.Units.Frequency exposing (
+  Frequency,
+  gigahertz,
+  hertz,
+  json,
+  kilohertz,
+  megahertz,
+  rpm,
+  to_gigahertz,
+  to_hertz,
+  to_kilohertz,
+  to_megahertz,
+  to_rpm,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for frequency quantities (canonical SI unit: hertz).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Frequency as Frequency
+///
+/// let clock : Result Units.UnitError (Units.Quantity Frequency.Frequency) = Frequency.hertz 60.0
+/// ```
+type Frequency
+
+hertz_per_kilohertz : Float
+let hertz_per_kilohertz = 1000.0
+
+hertz_per_megahertz : Float
+let hertz_per_megahertz = 1000000.0
+
+hertz_per_gigahertz : Float
+let hertz_per_gigahertz = 1000000000.0
+
+seconds_per_minute : Float
+let seconds_per_minute = 60.0
+
+hertz_per_rpm : Float
+let hertz_per_rpm = 1.0 / seconds_per_minute
+
+/// Constructs a frequency quantity from hertz (`Hz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let f = Frequency.hertz 440.0
+/// ```
+hertz : Float -> Result Core.UnitError (Core.Quantity Frequency)
+let hertz = Core.from_si
+
+/// Constructs a frequency quantity from kilohertz (`1 kHz = 1000 Hz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let f = Frequency.kilohertz 44.1
+/// ```
+kilohertz : Float -> Result Core.UnitError (Core.Quantity Frequency)
+let kilohertz = Core.from_scaled hertz_per_kilohertz
+
+/// Constructs a frequency quantity from megahertz (`1 MHz = 1e6 Hz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let f = Frequency.megahertz 100.0
+/// ```
+megahertz : Float -> Result Core.UnitError (Core.Quantity Frequency)
+let megahertz = Core.from_scaled hertz_per_megahertz
+
+/// Constructs a frequency quantity from gigahertz (`1 GHz = 1e9 Hz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let f = Frequency.gigahertz 2.4
+/// ```
+gigahertz : Float -> Result Core.UnitError (Core.Quantity Frequency)
+let gigahertz = Core.from_scaled hertz_per_gigahertz
+
+/// Constructs a frequency quantity from revolutions per minute (`60 rpm = 1 Hz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let f = Frequency.rpm 60.0
+/// ```
+rpm : Float -> Result Core.UnitError (Core.Quantity Frequency)
+let rpm = Core.from_scaled hertz_per_rpm
+
+/// Extracts the frequency in hertz (`Hz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let hz = Result.map Frequency.to_hertz (Frequency.rpm 60.0)
+/// ```
+to_hertz : Core.Quantity Frequency -> Float
+let to_hertz = Core.to_si
+
+/// Extracts the frequency in kilohertz (`kHz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let khz = Result.map Frequency.to_kilohertz (Frequency.hertz 2000.0)
+/// ```
+to_kilohertz : Core.Quantity Frequency -> Float
+let to_kilohertz = Core.to_scaled hertz_per_kilohertz
+
+/// Extracts the frequency in megahertz (`MHz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let mhz = Result.map Frequency.to_megahertz (Frequency.gigahertz 1.0)
+/// ```
+to_megahertz : Core.Quantity Frequency -> Float
+let to_megahertz = Core.to_scaled hertz_per_megahertz
+
+/// Extracts the frequency in gigahertz (`GHz`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let ghz = Result.map Frequency.to_gigahertz (Frequency.megahertz 2400.0)
+/// ```
+to_gigahertz : Core.Quantity Frequency -> Float
+let to_gigahertz = Core.to_scaled hertz_per_gigahertz
+
+/// Extracts the frequency in revolutions per minute (`rpm`).
+///
+/// ```flick
+/// import Flint.Units.Frequency as Frequency
+///
+/// let r = Result.map Frequency.to_rpm (Frequency.hertz 1.0)
+/// ```
+to_rpm : Core.Quantity Frequency -> Float
+let to_rpm = Core.to_scaled hertz_per_rpm
+
+/// Canonical JSON codec encoding and decoding `Quantity Frequency` as a finite
+/// JSON number in hertz (`Hz`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Frequency as Frequency
+///
+/// let encoded = Frequency.kilohertz 1.0 |> Result.map (Codec.encode_result Frequency.json)
+/// ```
+json : PureCodec Json (Core.Quantity Frequency)
+let json = Core.si_json

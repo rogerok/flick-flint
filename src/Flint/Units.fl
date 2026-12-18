@@ -1,0 +1,88 @@
+/// Dimension-tagged physical quantities (`Quantity d`), affine thermodynamic
+/// temperatures (`Flint.Units.Temperature`), and uniform same-dimension
+/// arithmetic across 10 linear SI dimensions.
+///
+/// Linear dimensions store their magnitudes in canonical SI base units under
+/// the opaque `Quantity d` type so mismatched dimensions fail at compile time.
+/// Affine thermodynamic temperatures live in `Flint.Units.Temperature` as
+/// `Temperature` and `TemperatureDelta`, preventing meaningless addition of two
+/// temperatures. Digital byte sizes are intentionally omitted because Flick's
+/// `std.ByteSize` owns that domain.
+///
+/// Submodules:
+/// - `Flint.Units.Length` (canonical SI unit: meter)
+/// - `Flint.Units.Mass` (canonical SI unit: kilogram)
+/// - `Flint.Units.Temperature` (affine `Temperature` in Kelvin + signed `TemperatureDelta`)
+/// - `Flint.Units.Area` (canonical SI unit: square meter)
+/// - `Flint.Units.Volume` (canonical SI unit: cubic meter)
+/// - `Flint.Units.Speed` (canonical SI unit: meter per second)
+/// - `Flint.Units.Angle` (canonical SI unit: radian)
+/// - `Flint.Units.Pressure` (canonical SI unit: pascal)
+/// - `Flint.Units.Energy` (canonical SI unit: joule)
+/// - `Flint.Units.Power` (canonical SI unit: watt)
+/// - `Flint.Units.Frequency` (canonical SI unit: hertz)
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+/// import Flint.Units.Temperature as Temperature
+///
+/// let leg_a = Length.kilometers 1.5
+/// let leg_b = Length.meters 500.0
+/// let total_km =
+///   match (leg_a, leg_b) with
+///   | (Ok a, Ok b) -> Length.to_kilometers (Units.add a b)
+///   | _ -> 0.0
+///
+/// let boiling_f = Result.map Temperature.to_fahrenheit (Temperature.celsius 100.0)
+/// ```
+module Flint.Units exposing (
+  Angle,
+  Area,
+  Energy,
+  Frequency,
+  Length,
+  Mass,
+  Power,
+  Pressure,
+  Quantity,
+  Speed,
+  Temperature,
+  TemperatureDelta,
+  UnitError(..),
+  Volume,
+  abs,
+  add,
+  approx_eq,
+  divide,
+  negate,
+  ratio,
+  scale,
+  sub,
+  zero,
+)
+
+import Flint.Internal.UnitsCore exposing (
+  Quantity,
+  UnitError(..),
+  abs,
+  add,
+  approx_eq,
+  divide,
+  negate,
+  ratio,
+  scale,
+  sub,
+  zero,
+)
+import Flint.Units.Angle exposing (Angle)
+import Flint.Units.Area exposing (Area)
+import Flint.Units.Energy exposing (Energy)
+import Flint.Units.Frequency exposing (Frequency)
+import Flint.Units.Length exposing (Length)
+import Flint.Units.Mass exposing (Mass)
+import Flint.Units.Power exposing (Power)
+import Flint.Units.Pressure exposing (Pressure)
+import Flint.Units.Speed exposing (Speed)
+import Flint.Units.Temperature exposing (Temperature, TemperatureDelta)
+import Flint.Units.Volume exposing (Volume)

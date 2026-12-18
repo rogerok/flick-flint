@@ -1,0 +1,161 @@
+/// Plane angle quantities stored in canonical SI radians (`rad`), with
+/// constructors, conversions across degrees, turns, and gradians, positive
+/// full-turn normalization, and a canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let right = Angle.degrees 90.0
+/// let in_turns = Result.map Angle.to_turns right
+/// ```
+module Flint.Units.Angle exposing (
+  Angle,
+  degrees,
+  gradians,
+  json,
+  normalize_positive,
+  radians,
+  to_degrees,
+  to_gradians,
+  to_radians,
+  to_turns,
+  turns,
+)
+
+import Flint.Internal.Math as Math
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for plane angle quantities (canonical SI unit: radian).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Angle as Angle
+///
+/// let turn : Result Units.UnitError (Units.Quantity Angle.Angle) = Angle.degrees 180.0
+/// ```
+type Angle
+
+two_pi : Float
+let two_pi = 2.0 * Float.pi
+
+degrees_per_half_turn : Float
+let degrees_per_half_turn = 180.0
+
+gradians_per_half_turn : Float
+let gradians_per_half_turn = 200.0
+
+radians_per_degree : Float
+let radians_per_degree = Float.pi / degrees_per_half_turn
+
+radians_per_turn : Float
+let radians_per_turn = two_pi
+
+radians_per_gradian : Float
+let radians_per_gradian = Float.pi / gradians_per_half_turn
+
+/// Constructs an angle quantity from radians (`rad`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let a = Angle.radians Float.pi
+/// ```
+radians : Float -> Result Core.UnitError (Core.Quantity Angle)
+let radians = Core.from_si
+
+/// Constructs an angle quantity from degrees (`1 deg = pi/180 rad`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let a = Angle.degrees 180.0
+/// ```
+degrees : Float -> Result Core.UnitError (Core.Quantity Angle)
+let degrees = Core.from_scaled radians_per_degree
+
+/// Constructs an angle quantity from full turns (`1 turn = 2*pi rad`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let a = Angle.turns 0.5
+/// ```
+turns : Float -> Result Core.UnitError (Core.Quantity Angle)
+let turns = Core.from_scaled radians_per_turn
+
+/// Constructs an angle quantity from gradians / gons (`1 grad = pi/200 rad`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let a = Angle.gradians 100.0
+/// ```
+gradians : Float -> Result Core.UnitError (Core.Quantity Angle)
+let gradians = Core.from_scaled radians_per_gradian
+
+/// Extracts the angle in radians (`rad`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let rad = Result.map Angle.to_radians (Angle.degrees 180.0)
+/// ```
+to_radians : Core.Quantity Angle -> Float
+let to_radians = Core.to_si
+
+/// Extracts the angle in degrees (`deg`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let deg = Result.map Angle.to_degrees (Angle.turns 0.25)
+/// ```
+to_degrees : Core.Quantity Angle -> Float
+let to_degrees = Core.to_scaled radians_per_degree
+
+/// Extracts the angle in full turns (`1 turn = 360 deg`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let t = Result.map Angle.to_turns (Angle.degrees 90.0)
+/// ```
+to_turns : Core.Quantity Angle -> Float
+let to_turns = Core.to_scaled radians_per_turn
+
+/// Extracts the angle in gradians (`400 grad = 1 turn`).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let g = Result.map Angle.to_gradians (Angle.degrees 90.0)
+/// ```
+to_gradians : Core.Quantity Angle -> Float
+let to_gradians = Core.to_scaled radians_per_gradian
+
+/// Wraps an angle into the principal non-negative interval `[0, 2*pi)` radians
+/// (equivalently `[0, 360)` degrees).
+///
+/// ```flick
+/// import Flint.Units.Angle as Angle
+///
+/// let wrapped = Result.map (fun a -> Angle.to_degrees (Angle.normalize_positive a)) (Angle.degrees (-90.0))
+/// ```
+normalize_positive : Core.Quantity Angle -> Core.Quantity Angle
+let normalize_positive angle =
+  let wrapped = Math.mod_pos two_pi (Core.to_si angle)
+  match Core.from_si wrapped with
+  | Ok q -> q
+  | Err _ -> Core.zero
+
+/// Canonical JSON codec encoding and decoding `Quantity Angle` as a finite JSON
+/// number in radians (`rad`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Angle as Angle
+///
+/// let encoded = Angle.degrees 90.0 |> Result.map (Codec.encode_result Angle.json)
+/// ```
+json : PureCodec Json (Core.Quantity Angle)
+let json = Core.si_json

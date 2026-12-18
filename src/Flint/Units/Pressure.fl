@@ -1,0 +1,187 @@
+/// Pressure quantities stored in canonical SI pascals (`Pa`), with
+/// constructors, conversions across metric, barometric, and imperial pressure
+/// scales, and a canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let sea_level = Pressure.atmospheres 1.0
+/// let in_kpa = Result.map Pressure.to_kilopascals sea_level
+/// ```
+module Flint.Units.Pressure exposing (
+  Pressure,
+  atmospheres,
+  bars,
+  json,
+  kilopascals,
+  mmhg,
+  pascals,
+  psi,
+  to_atmospheres,
+  to_bars,
+  to_kilopascals,
+  to_mmhg,
+  to_pascals,
+  to_psi,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for pressure quantities (canonical SI unit: pascal).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Pressure as Pressure
+///
+/// let p : Result Units.UnitError (Units.Quantity Pressure.Pressure) = Pressure.atmospheres 1.0
+/// ```
+type Pressure
+
+pascals_per_kilopascal : Float
+let pascals_per_kilopascal = 1000.0
+
+pascals_per_bar : Float
+let pascals_per_bar = 100000.0
+
+pascals_per_atmosphere : Float
+let pascals_per_atmosphere = 101325.0
+
+// Exact NIST SP 811 value: (0.45359237 kg * 9.80665 m/s²) / (0.0254 m)²
+pascals_per_psi : Float
+let pascals_per_psi = 6894.757293168361
+
+// Exact NIST SP 811 conventional millimeter of mercury: 13.5951 g/cm³ * 9.80665 m/s² * 1 mm
+pascals_per_mmhg : Float
+let pascals_per_mmhg = 133.322387415
+
+/// Constructs a pressure quantity from pascals (`Pa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let p = Pressure.pascals 101325.0
+/// ```
+pascals : Float -> Result Core.UnitError (Core.Quantity Pressure)
+let pascals = Core.from_si
+
+/// Constructs a pressure quantity from kilopascals (`1 kPa = 1000 Pa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let p = Pressure.kilopascals 101.325
+/// ```
+kilopascals : Float -> Result Core.UnitError (Core.Quantity Pressure)
+let kilopascals = Core.from_scaled pascals_per_kilopascal
+
+/// Constructs a pressure quantity from bars (`1 bar = 100000 Pa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let p = Pressure.bars 1.0
+/// ```
+bars : Float -> Result Core.UnitError (Core.Quantity Pressure)
+let bars = Core.from_scaled pascals_per_bar
+
+/// Constructs a pressure quantity from standard atmospheres (`1 atm = 101325 Pa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let p = Pressure.atmospheres 1.0
+/// ```
+atmospheres : Float -> Result Core.UnitError (Core.Quantity Pressure)
+let atmospheres = Core.from_scaled pascals_per_atmosphere
+
+/// Constructs a pressure quantity from pounds per square inch (`1 psi ≈ 6894.757 Pa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let p = Pressure.psi 32.0
+/// ```
+psi : Float -> Result Core.UnitError (Core.Quantity Pressure)
+let psi = Core.from_scaled pascals_per_psi
+
+/// Constructs a pressure quantity from conventional millimeters of mercury (`1 mmHg = 133.322387415 Pa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let p = Pressure.mmhg 760.0
+/// ```
+mmhg : Float -> Result Core.UnitError (Core.Quantity Pressure)
+let mmhg = Core.from_scaled pascals_per_mmhg
+
+/// Extracts the pressure in pascals (`Pa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let pa = Result.map Pressure.to_pascals (Pressure.atmospheres 1.0)
+/// ```
+to_pascals : Core.Quantity Pressure -> Float
+let to_pascals = Core.to_si
+
+/// Extracts the pressure in kilopascals (`kPa`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let kpa = Result.map Pressure.to_kilopascals (Pressure.bars 1.0)
+/// ```
+to_kilopascals : Core.Quantity Pressure -> Float
+let to_kilopascals = Core.to_scaled pascals_per_kilopascal
+
+/// Extracts the pressure in bars (`bar`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let b = Result.map Pressure.to_bars (Pressure.kilopascals 100.0)
+/// ```
+to_bars : Core.Quantity Pressure -> Float
+let to_bars = Core.to_scaled pascals_per_bar
+
+/// Extracts the pressure in standard atmospheres (`atm`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let atm = Result.map Pressure.to_atmospheres (Pressure.pascals 101325.0)
+/// ```
+to_atmospheres : Core.Quantity Pressure -> Float
+let to_atmospheres = Core.to_scaled pascals_per_atmosphere
+
+/// Extracts the pressure in pounds per square inch (`psi`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let val_psi = Result.map Pressure.to_psi (Pressure.atmospheres 1.0)
+/// ```
+to_psi : Core.Quantity Pressure -> Float
+let to_psi = Core.to_scaled pascals_per_psi
+
+/// Extracts the pressure in conventional millimeters of mercury (`mmHg`).
+///
+/// ```flick
+/// import Flint.Units.Pressure as Pressure
+///
+/// let val_mmhg = Result.map Pressure.to_mmhg (Pressure.atmospheres 1.0)
+/// ```
+to_mmhg : Core.Quantity Pressure -> Float
+let to_mmhg = Core.to_scaled pascals_per_mmhg
+
+/// Canonical JSON codec encoding and decoding `Quantity Pressure` as a finite
+/// JSON number in pascals (`Pa`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Pressure as Pressure
+///
+/// let encoded = Pressure.bars 2.0 |> Result.map (Codec.encode_result Pressure.json)
+/// ```
+json : PureCodec Json (Core.Quantity Pressure)
+let json = Core.si_json

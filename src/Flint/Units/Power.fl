@@ -1,0 +1,136 @@
+/// Power quantities stored in canonical SI watts (`W`), with constructors,
+/// conversions across metric and mechanical horsepower scales, and a canonical
+/// JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let motor = Power.kilowatts 1.5
+/// let in_hp = Result.map Power.to_horsepower motor
+/// ```
+module Flint.Units.Power exposing (
+  Power,
+  horsepower,
+  json,
+  kilowatts,
+  megawatts,
+  to_horsepower,
+  to_kilowatts,
+  to_megawatts,
+  to_watts,
+  watts,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for power quantities (canonical SI unit: watt).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Power as Power
+///
+/// let output : Result Units.UnitError (Units.Quantity Power.Power) = Power.watts 100.0
+/// ```
+type Power
+
+watts_per_kilowatt : Float
+let watts_per_kilowatt = 1000.0
+
+watts_per_megawatt : Float
+let watts_per_megawatt = 1000000.0
+
+// Exact mechanical / imperial horsepower: 550 ft*lbf/s = 550 * 0.3048 * 0.45359237 * 9.80665 W
+watts_per_horsepower : Float
+let watts_per_horsepower = 745.6998715822702
+
+/// Constructs a power quantity from watts (`W`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let p = Power.watts 500.0
+/// ```
+watts : Float -> Result Core.UnitError (Core.Quantity Power)
+let watts = Core.from_si
+
+/// Constructs a power quantity from kilowatts (`1 kW = 1000 W`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let p = Power.kilowatts 2.5
+/// ```
+kilowatts : Float -> Result Core.UnitError (Core.Quantity Power)
+let kilowatts = Core.from_scaled watts_per_kilowatt
+
+/// Constructs a power quantity from megawatts (`1 MW = 1e6 W`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let p = Power.megawatts 1.0
+/// ```
+megawatts : Float -> Result Core.UnitError (Core.Quantity Power)
+let megawatts = Core.from_scaled watts_per_megawatt
+
+/// Constructs a power quantity from mechanical horsepower (`1 hp ≈ 745.7 W`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let p = Power.horsepower 100.0
+/// ```
+horsepower : Float -> Result Core.UnitError (Core.Quantity Power)
+let horsepower = Core.from_scaled watts_per_horsepower
+
+/// Extracts the power in watts (`W`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let w = Result.map Power.to_watts (Power.kilowatts 1.5)
+/// ```
+to_watts : Core.Quantity Power -> Float
+let to_watts = Core.to_si
+
+/// Extracts the power in kilowatts (`kW`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let kw = Result.map Power.to_kilowatts (Power.megawatts 1.0)
+/// ```
+to_kilowatts : Core.Quantity Power -> Float
+let to_kilowatts = Core.to_scaled watts_per_kilowatt
+
+/// Extracts the power in megawatts (`MW`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let mw = Result.map Power.to_megawatts (Power.kilowatts 2500.0)
+/// ```
+to_megawatts : Core.Quantity Power -> Float
+let to_megawatts = Core.to_scaled watts_per_megawatt
+
+/// Extracts the power in mechanical horsepower (`hp`).
+///
+/// ```flick
+/// import Flint.Units.Power as Power
+///
+/// let hp = Result.map Power.to_horsepower (Power.watts 745.6998715822702)
+/// ```
+to_horsepower : Core.Quantity Power -> Float
+let to_horsepower = Core.to_scaled watts_per_horsepower
+
+/// Canonical JSON codec encoding and decoding `Quantity Power` as a finite JSON
+/// number in watts (`W`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Power as Power
+///
+/// let encoded = Power.kilowatts 2.0 |> Result.map (Codec.encode_result Power.json)
+/// ```
+json : PureCodec Json (Core.Quantity Power)
+let json = Core.si_json

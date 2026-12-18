@@ -1,0 +1,172 @@
+/// Speed quantities stored in canonical SI meters per second (`m/s`), with
+/// constructors, conversions across metric, imperial, and nautical speed scales,
+/// and a canonical JSON codec.
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let cruise = Speed.kilometers_per_hour 108.0
+/// let in_mps = Result.map Speed.to_meters_per_second cruise
+/// ```
+module Flint.Units.Speed exposing (
+  Speed,
+  feet_per_second,
+  json,
+  kilometers_per_hour,
+  knots,
+  meters_per_second,
+  miles_per_hour,
+  to_feet_per_second,
+  to_kilometers_per_hour,
+  to_knots,
+  to_meters_per_second,
+  to_miles_per_hour,
+)
+
+import Flint.Internal.UnitsCore as Core
+
+/// Phantom dimension tag for speed quantities (canonical SI unit: meter per second).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Speed as Speed
+///
+/// let pace : Result Units.UnitError (Units.Quantity Speed.Speed) = Speed.meters_per_second 10.0
+/// ```
+type Speed
+
+seconds_per_hour : Float
+let seconds_per_hour = 3600.0
+
+meters_per_kilometer : Float
+let meters_per_kilometer = 1000.0
+
+meters_per_mile : Float
+let meters_per_mile = 1609.344
+
+meters_per_nautical_mile : Float
+let meters_per_nautical_mile = 1852.0
+
+mps_per_kmh : Float
+let mps_per_kmh = meters_per_kilometer / seconds_per_hour
+
+mps_per_mph : Float
+let mps_per_mph = meters_per_mile / seconds_per_hour
+
+mps_per_knot : Float
+let mps_per_knot = meters_per_nautical_mile / seconds_per_hour
+
+mps_per_fps : Float
+let mps_per_fps = 0.3048
+
+/// Constructs a speed quantity from meters per second (`m/s`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let v = Speed.meters_per_second 10.0
+/// ```
+meters_per_second : Float -> Result Core.UnitError (Core.Quantity Speed)
+let meters_per_second = Core.from_si
+
+/// Constructs a speed quantity from kilometers per hour (`1 km/h = 1000/3600 m/s`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let v = Speed.kilometers_per_hour 36.0
+/// ```
+kilometers_per_hour : Float -> Result Core.UnitError (Core.Quantity Speed)
+let kilometers_per_hour = Core.from_scaled mps_per_kmh
+
+/// Constructs a speed quantity from statute miles per hour (`1 mph = 0.44704 m/s`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let v = Speed.miles_per_hour 60.0
+/// ```
+miles_per_hour : Float -> Result Core.UnitError (Core.Quantity Speed)
+let miles_per_hour = Core.from_scaled mps_per_mph
+
+/// Constructs a speed quantity from international knots (`1 kn = 1852/3600 m/s`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let v = Speed.knots 10.0
+/// ```
+knots : Float -> Result Core.UnitError (Core.Quantity Speed)
+let knots = Core.from_scaled mps_per_knot
+
+/// Constructs a speed quantity from feet per second (`1 ft/s = 0.3048 m/s`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let v = Speed.feet_per_second 100.0
+/// ```
+feet_per_second : Float -> Result Core.UnitError (Core.Quantity Speed)
+let feet_per_second = Core.from_scaled mps_per_fps
+
+/// Extracts the speed in meters per second (`m/s`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let mps = Result.map Speed.to_meters_per_second (Speed.kilometers_per_hour 3.6)
+/// ```
+to_meters_per_second : Core.Quantity Speed -> Float
+let to_meters_per_second = Core.to_si
+
+/// Extracts the speed in kilometers per hour (`km/h`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let kmh = Result.map Speed.to_kilometers_per_hour (Speed.meters_per_second 10.0)
+/// ```
+to_kilometers_per_hour : Core.Quantity Speed -> Float
+let to_kilometers_per_hour = Core.to_scaled mps_per_kmh
+
+/// Extracts the speed in statute miles per hour (`mph`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let mph = Result.map Speed.to_miles_per_hour (Speed.meters_per_second 26.8224)
+/// ```
+to_miles_per_hour : Core.Quantity Speed -> Float
+let to_miles_per_hour = Core.to_scaled mps_per_mph
+
+/// Extracts the speed in international knots (`kn`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let kn = Result.map Speed.to_knots (Speed.kilometers_per_hour 1.852)
+/// ```
+to_knots : Core.Quantity Speed -> Float
+let to_knots = Core.to_scaled mps_per_knot
+
+/// Extracts the speed in feet per second (`ft/s`).
+///
+/// ```flick
+/// import Flint.Units.Speed as Speed
+///
+/// let fps = Result.map Speed.to_feet_per_second (Speed.meters_per_second 0.3048)
+/// ```
+to_feet_per_second : Core.Quantity Speed -> Float
+let to_feet_per_second = Core.to_scaled mps_per_fps
+
+/// Canonical JSON codec encoding and decoding `Quantity Speed` as a finite JSON
+/// number in meters per second (`m/s`).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Units.Speed as Speed
+///
+/// let encoded = Speed.meters_per_second 12.5 |> Result.map (Codec.encode_result Speed.json)
+/// ```
+json : PureCodec Json (Core.Quantity Speed)
+let json = Core.si_json

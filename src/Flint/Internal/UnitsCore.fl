@@ -1,0 +1,249 @@
+/// Shared opaque `Quantity` representation, arithmetic primitives, and JSON codec
+/// backing `Flint.Units` and its dimension submodules.
+private module Flint.Internal.UnitsCore exposing (
+  Quantity,
+  UnitError(..),
+  abs,
+  add,
+  approx_eq,
+  divide,
+  from_scaled,
+  from_si,
+  negate,
+  ratio,
+  scale,
+  si_json,
+  sub,
+  to_scaled,
+  to_si,
+  zero,
+)
+
+import Codec
+import Flint.Internal.Math as Math
+
+/// Failure modes returned by `Quantity`, `Temperature`, and `TemperatureDelta`
+/// constructors and operations.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+/// import Flint.Units.Temperature as Temperature
+///
+/// let non_finite = Length.meters Float.nan
+/// let zero_div = Units.divide 0.0 Units.zero
+/// let too_cold = Temperature.kelvin (-1.0)
+/// ```
+type UnitError = NonFiniteValue | ZeroDivisor | BelowAbsoluteZero Float
+  deriving Eq, Show
+
+/// A finite physical magnitude tagged with a single phantom dimension `d`
+/// (such as `Length` or `Mass`), stored internally in that dimension's canonical
+/// SI base unit.
+///
+/// Quantities of different dimensions cannot be added, subtracted, or compared
+/// at compile time.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let distance : Result Units.UnitError (Units.Quantity Length.Length) = Length.kilometers 5.0
+/// ```
+opaque type Quantity d = Quantity Float
+
+max_finite_float : Float
+let max_finite_float = 1.7976931348623157e308
+
+normalize_zero : Float -> Float
+let normalize_zero x = if x == 0.0 then 0.0 else x
+
+saturate_finite : Float -> Float
+let saturate_finite x =
+  if Float.is_finite x then
+    normalize_zero x
+  else if x > 0.0 then
+    max_finite_float
+  else
+    -max_finite_float
+
+instance Eq (Quantity d) =
+  let eq (Quantity a) (Quantity b) = a == b
+
+instance Ord (Quantity d) =
+  let compare (Quantity a) (Quantity b) = compare a b
+
+instance Hash (Quantity d) =
+  let hash (Quantity a) = hash a
+
+instance Show (Quantity d) =
+  let show (Quantity a) = "Quantity(" ++ Float.to_string a ++ ")"
+
+/// Constructs a `Quantity` directly in its dimension's canonical SI base unit,
+/// rejecting `NaN` and infinite floats with `NonFiniteValue`.
+from_si : Float -> Result UnitError (Quantity d)
+let from_si value =
+  if Float.is_finite value then Ok (Quantity (normalize_zero value)) else Err NonFiniteValue
+
+/// Constructs a `Quantity` by multiplying `value` by `factor` (SI units per
+/// input unit), rejecting non-finite inputs and overflowing products.
+from_scaled : Float -> Float -> Result UnitError (Quantity d)
+let from_scaled factor value =
+  if not (Float.is_finite factor) || not (Float.is_finite value) then
+    Err NonFiniteValue
+  else
+    from_si (value * factor)
+
+/// Extracts the magnitude of a `Quantity` in its dimension's canonical SI unit.
+to_si : Quantity d -> Float
+let to_si (Quantity value) = value
+
+/// Converts a `Quantity` out of its canonical SI unit by dividing by `factor`.
+to_scaled : Float -> Quantity d -> Float
+let to_scaled factor (Quantity value) = normalize_zero (value / factor)
+
+/// The additive identity quantity (`0.0` in the dimension's canonical SI unit).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let empty_len : Units.Quantity Length.Length = Units.zero
+/// let m = Length.to_meters empty_len
+/// ```
+zero : Quantity d
+let zero = Quantity 0.0
+
+/// Adds two quantities of the same dimension (`a + b`).
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let sum =
+///   match (Length.kilometers 1.0, Length.meters 250.0) with
+///   | (Ok a, Ok b) -> Length.to_meters (Units.add a b)
+///   | _ -> 0.0
+/// ```
+add : Quantity d -> Quantity d -> Quantity d
+let add (Quantity a) (Quantity b) = Quantity (saturate_finite (a + b))
+
+/// Subtracts the second quantity from the first (`a - b`) within the same dimension.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let diff =
+///   match (Length.kilometers 1.0, Length.meters 250.0) with
+///   | (Ok a, Ok b) -> Length.to_meters (Units.sub a b)
+///   | _ -> 0.0
+/// ```
+sub : Quantity d -> Quantity d -> Quantity d
+let sub (Quantity a) (Quantity b) = Quantity (saturate_finite (a - b))
+
+/// Negates a quantity (`-q`), normalizing `-0.0` to `0.0`.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let back = Result.map Units.negate (Length.meters 10.0)
+/// ```
+negate : Quantity d -> Quantity d
+let negate (Quantity a) = Quantity (normalize_zero (-a))
+
+/// Returns the non-negative magnitude (`|q|`) of a quantity.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let mag = Result.map Units.abs (Length.meters (-12.5))
+/// ```
+abs : Quantity d -> Quantity d
+let abs (Quantity a) = Quantity (Float.abs a)
+
+/// Multiplies a quantity by a dimensionless scalar `factor` (`q * factor`),
+/// failing with `NonFiniteValue` when `factor` or the product is non-finite.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let doubled = Length.meters 5.0 |> Result.bind (Units.scale 2.0)
+/// ```
+scale : Float -> Quantity d -> Result UnitError (Quantity d)
+let scale factor (Quantity a) =
+  if Float.is_finite factor then from_si (a * factor) else Err NonFiniteValue
+
+/// Divides a quantity by a dimensionless scalar `divisor` (`q / divisor`),
+/// failing with `ZeroDivisor` when `divisor == 0.0` or `NonFiniteValue` when
+/// `divisor` or the quotient is non-finite.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let half = Length.meters 10.0 |> Result.bind (Units.divide 2.0)
+/// ```
+divide : Float -> Quantity d -> Result UnitError (Quantity d)
+let divide divisor (Quantity a) =
+  if not (Float.is_finite divisor) then
+    Err NonFiniteValue
+  else if divisor == 0.0 then
+    Err ZeroDivisor
+  else
+    from_si (a / divisor)
+
+/// Computes the dimensionless ratio `a / b` between two quantities of the same
+/// dimension, failing with `ZeroDivisor` when `b` is zero or `NonFiniteValue`
+/// when the quotient overflows.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let factor =
+///   match (Length.kilometers 1.0, Length.meters 500.0) with
+///   | (Ok a, Ok b) -> Units.ratio a b
+///   | (Err err, _) -> Err err
+///   | (_, Err err) -> Err err
+/// ```
+ratio : Quantity d -> Quantity d -> Result UnitError Float
+let ratio (Quantity a) (Quantity b) =
+  if b == 0.0 then
+    Err ZeroDivisor
+  else
+    let q = a / b
+    if Float.is_finite q then Ok (normalize_zero q) else Err NonFiniteValue
+
+/// Returns `true` when two quantities of the same dimension differ by at most
+/// `tol` in their canonical SI base unit.
+///
+/// Returns `false` if `tol` is negative or `NaN`.
+///
+/// ```flick
+/// import Flint.Units as Units
+/// import Flint.Units.Length as Length
+///
+/// let close =
+///   match (Length.kilometers 1.0, Length.meters 1000.0) with
+///   | (Ok a, Ok b) -> Units.approx_eq 1e-9 a b
+///   | _ -> false
+/// ```
+approx_eq : Float -> Quantity d -> Quantity d -> Bool
+let approx_eq tol (Quantity a) (Quantity b) = Math.approx_eq tol a b
+
+/// Canonical JSON codec encoding and decoding a `Quantity` as a finite JSON
+/// number in its dimension's canonical SI base unit.
+si_json : PureCodec Json (Quantity d)
+let si_json =
+  Codec.transform_result
+    (fun value ->
+      match from_si value with
+      | Ok quantity -> Ok quantity
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    to_si
+    Float.json_finite
