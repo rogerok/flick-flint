@@ -84,6 +84,9 @@ let half_circle_deg = 180.0
 full_circle_deg : Float
 let full_circle_deg = 360.0
 
+full_circle_rad : Float
+let full_circle_rad = 2.0 * Float.pi
+
 half_pi_rad : Float
 let half_pi_rad = Float.pi / 2.0
 
@@ -110,6 +113,9 @@ let centiseconds_per_minute = 6000
 
 centiseconds_scale : Float
 let centiseconds_scale = 100.0
+
+centisecond_digits : Int
+let centisecond_digits = 2
 
 compass_sector_deg : Float
 let compass_sector_deg = 45.0
@@ -614,7 +620,7 @@ format_centiseconds : Int -> String
 let format_centiseconds cs =
   let whole = cs / centiseconds_per_second
   let frac = cs % centiseconds_per_second
-  Int.to_string whole ++ "." ++ Ascii.pad_zero_left 2 (Int.to_string frac)
+  Int.to_string whole ++ "." ++ Ascii.pad_zero_left centisecond_digits (Int.to_string frac)
 
 /// Formats a `Dms` value as `"D° M' S.SS\" H"` with seconds rounded to two
 /// decimal places (carrying `60.00"` cleanly into minutes and degrees).
@@ -627,7 +633,7 @@ let format_centiseconds cs =
 /// ```
 format_dms : Dms -> String
 let format_dms dms =
-  if not (Float.is_finite dms.seconds) || dms.seconds < 0.0 then
+  if not (Float.is_finite dms.seconds) || dms.seconds < 0.0 || dms.seconds >= seconds_per_minute then
     Int.to_string dms.degrees
       ++ "° "
       ++ Int.to_string dms.minutes
@@ -758,8 +764,8 @@ let destination dist bearing_deg start =
   else
     let lat1 = Math.deg_to_rad (lat_degrees (lat start))
     let lon1 = Math.deg_to_rad (lon_degrees (lon start))
-    let theta = Math.deg_to_rad bearing_deg
-    let delta = dist_m / earth_radius_meters
+    let theta = Math.deg_to_rad (Math.mod_pos full_circle_deg bearing_deg)
+    let delta = Math.mod_pos full_circle_rad (dist_m / earth_radius_meters)
     let sin_lat1 = Math.sin lat1
     let cos_lat1 = Math.cos lat1
     let sin_delta = Math.sin delta
@@ -883,11 +889,9 @@ let bbox_contains target (BoundingBox box) =
   let min_lo = lon_degrees box.min_lon
   let max_lo = lon_degrees box.max_lon
   let lat_ok = t_lat >= min_la && t_lat <= max_la
-  let lon_ok =
-    if min_lo <= max_lo then
-      t_lon >= min_lo && t_lon <= max_lo
-    else
-      t_lon >= min_lo || t_lon <= max_lo
+  let lon_in_box x =
+    if min_lo <= max_lo then x >= min_lo && x <= max_lo else x >= min_lo || x <= max_lo
+  let lon_ok = lon_in_box t_lon || (Float.abs t_lon == max_longitude_deg && lon_in_box (-t_lon))
   lat_ok && lon_ok
 
 /// Returns the southern (minimum) `Latitude` bound of a `BoundingBox`.

@@ -462,6 +462,24 @@ let property_tests = [
     )
   ),
   Test.property
+    "Area round-trips square_meters <-> square_feet and hectares <-> acres"
+    gen_magnitude
+    (fun v ->
+      let tol = Float.max 1e-8 (Float.abs v * 1e-10)
+      Test.all [
+        expect_ok "sqm" (Area.square_meters v) (fun q ->
+          expect_ok "sqft" (Area.square_feet (Area.to_square_feet q)) (fun back ->
+            Test.is_true "m^2 -> ft^2 -> m^2" (Math.approx_eq tol v (Area.to_square_meters back))
+          )
+        ),
+        expect_ok "ha" (Area.hectares v) (fun q ->
+          expect_ok "ac" (Area.acres (Area.to_acres q)) (fun back ->
+            Test.is_true "ha -> ac -> ha" (Math.approx_eq tol v (Area.to_hectares back))
+          )
+        ),
+      ]
+    ),
+  Test.property
     "Volume, Speed, Pressure, Energy, Power, and Frequency round-trip conversions"
     gen_magnitude
     (fun v ->

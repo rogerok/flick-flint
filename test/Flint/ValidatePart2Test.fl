@@ -295,6 +295,12 @@ let e164_tests = [
               Test.equal
                 (Err (InvalidE164 "+1.415.555.2671"))
                 (E164.parse_lenient "+1.415.555.2671"),
+              Test.equal (Err (InvalidE164 "-+14155552671")) (E164.parse_lenient "-+14155552671"),
+              Test.equal (Err (InvalidE164 ")(+14155552671")) (E164.parse_lenient ")(+14155552671"),
+              Test.equal
+                (Err (InvalidE164 "  -+14155552671"))
+                (E164.parse_lenient "  -+14155552671"),
+              Test.equal (Err (InvalidE164 "\t+14155552671")) (E164.parse_lenient "\t+14155552671"),
             ]
           )
         )
@@ -502,6 +508,33 @@ let base64_invalid_tests = [
               "rejects non-canonical"
               (is_schema_err (decode_json_str Base64.json "\"Zh==\"")),
           ]
+        )
+      )
+    ),
+  Test.test
+    "Base64.url_safe_json round-trips URL-safe Base64 preserving variant and rejects standard/invalid inputs"
+    (fun () ->
+      expect_ok "unpadded" (Base64.parse_url_safe "Zm9vYg") (fun unpadded ->
+        expect_ok "padded" (Base64.parse_url_safe "-__-") (fun padded ->
+          expect_ok "empty" (Base64.parse_url_safe "") (fun empty ->
+            Test.all [
+              Test.equal (Ok unpadded) (roundtrip_json Base64.url_safe_json unpadded),
+              Test.equal (Ok padded) (roundtrip_json Base64.url_safe_json padded),
+              Test.equal (Ok empty) (roundtrip_json Base64.url_safe_json empty),
+              Test.equal
+                (Ok Base64.UrlSafe)
+                (Result.map Base64.variant (roundtrip_json Base64.url_safe_json unpadded)),
+              Test.is_true
+                "rejects standard alphabet"
+                (is_schema_err (decode_json_str Base64.url_safe_json "\"+//+\"")),
+              Test.is_true
+                "rejects partial padding"
+                (is_schema_err (decode_json_str Base64.url_safe_json "\"Zg=\"")),
+              Test.is_true
+                "rejects non-canonical trailing bits"
+                (is_schema_err (decode_json_str Base64.url_safe_json "\"Zh\"")),
+            ]
+          )
         )
       )
     ),
@@ -826,6 +859,8 @@ let property_tests = [
               Test.equal (Ok std_b) (Base64.parse_standard (Base64.value std_b)),
               Test.equal (Ok url_r) (Base64.parse_url_safe (Base64.value url_r)),
               Test.equal (Ok std_b) (roundtrip_json Base64.json std_b),
+              Test.equal (Ok url_p) (roundtrip_json Base64.url_safe_json url_p),
+              Test.equal (Ok url_r) (roundtrip_json Base64.url_safe_json url_r),
               trailing_check,
             ]
           )

@@ -34,6 +34,9 @@ let min_e164_digits = 7
 max_e164_digits : Int
 let max_e164_digits = 15
 
+ascii_space : Int
+let ascii_space = 32
+
 /// A validated ITU-T E.164 international telephone number stored in canonical
 /// `"+<digits>"` form (for example `"+14155552671"`).
 ///
@@ -95,12 +98,20 @@ let validate_e164 raw candidate =
 parse : String -> Result ValidationError E164
 let parse raw = validate_e164 raw raw
 
-/// Parses an ITU-T E.164 phone number after stripping ASCII spaces (`" "`),
-/// hyphens (`"-"`), and parentheses (`"("`, `")"`).
+trim_leading_ascii_spaces : String -> String
+let trim_leading_ascii_spaces text =
+  let len = String.length text
+  let mut i = 0
+  while i < len && String.char_code_at i text == Some ascii_space do { i = i + 1 }
+  String.slice i len text
+
+/// Parses an ITU-T E.164 phone number after trimming leading ASCII spaces
+/// (`" "`), requiring an immediate leading `"+"`, and stripping ASCII spaces
+/// (`" "`), hyphens (`"-"`), and parentheses (`"("`, `")"`) from the remainder.
 ///
-/// Still requires the leading `"+"` and `7..15` ASCII digits starting with
-/// `'1'..'9'`, canonicalizing the result to `"+<digits>"`. Returns
-/// `Err (InvalidE164 raw)` with the original input on failure.
+/// Rejects inputs with leading punctuation before `"+"` (such as
+/// `"-+14155552671"` or `")(+14155552671"`), missing `"+"`, or invalid digits,
+/// returning `Err (InvalidE164 raw)` with the original input on failure.
 ///
 /// ```flick
 /// import Flint.Validate.E164 as E164
@@ -110,13 +121,18 @@ let parse raw = validate_e164 raw raw
 /// ```
 parse_lenient : String -> Result ValidationError E164
 let parse_lenient raw =
-  let cleaned =
-    raw
-    |> String.replace_all " " ""
-    |> String.replace_all "-" ""
-    |> String.replace_all "(" ""
-    |> String.replace_all ")" ""
-  validate_e164 raw cleaned
+  let trimmed = trim_leading_ascii_spaces raw
+  if not (String.starts_with "+" trimmed) then
+    Err (InvalidE164 raw)
+  else
+    let rest = String.slice plus_prefix_length (String.length trimmed) trimmed
+    let cleaned_rest =
+      rest
+      |> String.replace_all " " ""
+      |> String.replace_all "-" ""
+      |> String.replace_all "(" ""
+      |> String.replace_all ")" ""
+    validate_e164 raw ("+" ++ cleaned_rest)
 
 /// Returns the canonical E.164 string including the leading `"+"`
 /// (for example `"+14155552671"`).

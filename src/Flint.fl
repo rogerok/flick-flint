@@ -36,7 +36,7 @@
 /// let coral = Color.from_hex "#ff6f61"
 /// let launch = Calendar.parse_iso_date "2026-07-04"
 /// let distance = Length.kilometers 5.0
-/// let price = Money.from_minor Money.usd 1999
+/// let total = Money.from_minor Money.usd 1999
 /// let release = Semver.parse "1.2.0"
 /// let london = Geo.coord 51.5074 (-0.1278)
 /// let next_url = Safe.parse_redirect_path "/dashboard"
@@ -75,7 +75,7 @@ import Flint.Semver exposing (Semver, VersionRange)
 import Flint.Units exposing (Quantity, Temperature, TemperatureDelta)
 import Flint.Validate exposing (ValidationError(..))
 
-/// Semantic version string of the `flick-flint` package (`"0.1.0"`).
+/// Package release version (`"0.1.0"`) of `flick-flint`.
 ///
 /// ```flick
 /// import Flint

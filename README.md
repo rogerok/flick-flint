@@ -49,7 +49,7 @@ let readable =
   | _ -> false
 
 // Timezone-free civil dates and business-day arithmetic
-let next_workday =
+let next_business_day =
   Calendar.parse_iso_date "2026-07-03"
     |> Result.map (Calendar.add_business_days 1)
     |> Result.map Calendar.to_iso_date // Ok "2026-07-06"

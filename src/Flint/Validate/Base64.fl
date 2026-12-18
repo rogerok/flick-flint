@@ -20,6 +20,7 @@ module Flint.Validate.Base64 exposing (
   json,
   parse_standard,
   parse_url_safe,
+  url_safe_json,
   value,
   variant,
 )
@@ -280,6 +281,10 @@ let decoded_byte_length (Base64 b) =
 /// Canonical JSON codec encoding and decoding a standard RFC 4648 §4 `Base64`
 /// string validated via `parse_standard`.
 ///
+/// Decoded values always carry the `Standard` variant; use `url_safe_json`
+/// when round-tripping `UrlSafe` values so their variant and URL-safe
+/// alphabet/padding rules are preserved.
+///
 /// ```flick
 /// import Codec
 /// import Flint.Validate.Base64 as Base64
@@ -291,6 +296,31 @@ let json =
   Codec.transform_result
     (fun raw ->
       match parse_standard raw with
+      | Ok b64 -> Ok b64
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json
+
+/// Canonical JSON codec encoding and decoding an RFC 4648 §5 URL-safe `Base64`
+/// string validated via `parse_url_safe`.
+///
+/// Preserves the `UrlSafe` variant on round-trip and accepts both unpadded and
+/// properly padded URL-safe encodings while rejecting standard `"+"`/`"/"`
+/// characters and non-canonical trailing bits.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Base64 as Base64
+///
+/// let encoded =
+///   Base64.parse_url_safe "Zm9vYg" |> Result.map (Codec.encode_result Base64.url_safe_json)
+/// ```
+url_safe_json : PureCodec Json Base64
+let url_safe_json =
+  Codec.transform_result
+    (fun raw ->
+      match parse_url_safe raw with
       | Ok b64 -> Ok b64
       | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
     )

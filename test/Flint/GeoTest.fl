@@ -219,6 +219,22 @@ let dms_tests = [
               seconds = 59.999
               hemisphere = Geo.North
             }),
+          Test.equal
+            "10° 5' 65.5\" N"
+            (Geo.format_dms {
+              degrees = 10
+              minutes = 5
+              seconds = 65.5
+              hemisphere = Geo.North
+            }),
+          Test.equal
+            ("10° 5' " ++ Float.to_string 1e15 ++ "\" N")
+            (Geo.format_dms {
+              degrees = 10
+              minutes = 5
+              seconds = 1e15
+              hemisphere = Geo.North
+            }),
         ]
       )
     )
@@ -369,6 +385,36 @@ let geodesic_tests = [
           )
         )
     ),
+  Test.test "destination handles huge finite bearing and distance via periodic reduction" (fun () ->
+    expect_ok "origin" (Geo.coord 12.5 45.0) (fun origin ->
+      expect_len "huge_dist" (Length.meters 1e25) (fun huge_dist ->
+        expect_len "km100" (Length.kilometers 100.0) (fun km100 ->
+          expect_ok2
+            "huge_dests"
+            (Geo.destination km100 1e20 origin)
+            (Geo.destination huge_dist 1e20 origin)
+            (fun dest_bearing dest_both ->
+              let la1 = Geo.lat_degrees (Geo.lat dest_bearing)
+              let lo1 = Geo.lon_degrees (Geo.lon dest_bearing)
+              let la2 = Geo.lat_degrees (Geo.lat dest_both)
+              let lo2 = Geo.lon_degrees (Geo.lon dest_both)
+              Test.all [
+                Test.is_true "bearing dest lat finite in range" (la1 >= -90.0 && la1 <= 90.0),
+                Test.is_true "bearing dest lon finite in range" (lo1 >= -180.0 && lo1 <= 180.0),
+                Test.is_true
+                  "bearing dest distance ~ 100 km"
+                  (Math.approx_eq
+                    1.0
+                    100.0
+                    (Length.to_kilometers (Geo.distance origin dest_bearing))),
+                Test.is_true "huge dest lat finite in range" (la2 >= -90.0 && la2 <= 90.0),
+                Test.is_true "huge dest lon finite in range" (lo2 >= -180.0 && lo2 <= 180.0),
+              ]
+            )
+        )
+      )
+    )
+  ),
 ]
 
 bounding_box_tests : List Test.Test
@@ -447,6 +493,30 @@ let bounding_box_tests = [
             )
           )
       )
+  ),
+  Test.test "bbox_contains treats +180 and -180 antimeridian longitudes as equivalent" (fun () ->
+    expect_ok2 "antimeridian" (Geo.coord 0.0 180.0) (Geo.coord 0.0 (-180.0)) (fun east180 west180 ->
+      expect_len "r50" (Length.kilometers 50.0) (fun r50 ->
+        expect_ok3
+          "boxes"
+          (Geo.bounding_box Units.zero east180)
+          (Geo.bounding_box r50 east180)
+          (Geo.bounding_box Units.zero west180)
+          (fun zero_east wide_east zero_west ->
+            Test.all [
+              Test.is_true
+                "(0, -180) inside zero-radius box centered at (0, 180)"
+                (Geo.bbox_contains west180 zero_east),
+              Test.is_true
+                "(0, -180) inside positive-radius box centered at (0, 180)"
+                (Geo.bbox_contains west180 wide_east),
+              Test.is_true
+                "(0, 180) inside zero-radius box centered at (0, -180)"
+                (Geo.bbox_contains east180 zero_west),
+            ]
+          )
+      )
+    )
   ),
 ]
 

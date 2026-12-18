@@ -44,9 +44,6 @@ import Flint.Internal.Ascii as Ascii
 max_filename_bytes : Int
 let max_filename_bytes = 255
 
-ascii_tab : Int
-let ascii_tab = 9
-
 ascii_control_max : Int
 let ascii_control_max = 31
 
@@ -137,9 +134,10 @@ type SafeError =
 opaque type SafeRedirectPath = SafeRedirectPath String
 
 /// A validated single filename (never a directory path), non-empty, at most
-/// 255 UTF-8 bytes, free of path separators (`"/"`, `"\\"`), control
-/// characters, trailing dots/spaces, `"."`/`".."`, and Windows reserved device
-/// names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`).
+/// 255 UTF-8 bytes, free of path separators (`"/"`, `"\\"`), `":"` (Windows
+/// drive/NTFS Alternate Data Stream delimiter), control characters, trailing
+/// dots/spaces, `"."`/`".."`, and Windows reserved device names (`CON`, `PRN`,
+/// `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`).
 ///
 /// ```flick
 /// import Flint.Safe as Safe
@@ -150,7 +148,7 @@ opaque type SafeFilename = SafeFilename String
 
 /// A typed `Content-Security-Policy` header builder guaranteeing that every
 /// directive name and source expression is non-empty and free of `CR`, `LF`,
-/// `NUL`, `";"`, `","`, whitespace, and control-character injection.
+/// `NUL`, `";"`, `","`, whitespace, control-character, and non-ASCII injection.
 ///
 /// ```flick
 /// import Flint.Safe as Safe
@@ -172,7 +170,11 @@ type alias HstsFields = { max_age : Int; include_subdomains : Bool; preload : Bo
 /// ```
 opaque type Hsts = Hsts HstsFields
 
-type TagParseState = TextMode | TagMode (Option String)
+type CommentState = CommentOpen1 | CommentOpen2 | CommentBody | CommentDash1 | CommentDash2
+
+type TagAttrState = TagBody | TagAfterEq | TagUnquoted | TagQuoted String
+
+type TagParseState = TextMode | TagStart | InComment CommentState | InTag TagAttrState
 
 instance Eq SafeRedirectPath =
   let eq (SafeRedirectPath a) (SafeRedirectPath b) = a == b
@@ -262,18 +264,65 @@ let escape_html text = text |> String.chars |> List.map escape_html_char |> Stri
 escape_html_attr : String -> String
 let escape_html_attr text = text |> String.chars |> List.map escape_html_attr_char |> String.join ""
 
+step_tag_fallback : String -> TagParseState
+let step_tag_fallback ch =
+  if ch == ">" then TextMode else if ch == "=" then InTag TagAfterEq else InTag TagBody
+
+step_comment_dash2 : String -> TagParseState
+let step_comment_dash2 ch =
+  if ch == ">" then
+    TextMode
+  else if ch == "-" then
+    InComment CommentDash2
+  else
+    InComment CommentBody
+
+step_comment : CommentState -> String -> TagParseState
+let step_comment cstate ch =
+  match cstate with
+  | CommentOpen1 -> if ch == "-" then InComment CommentOpen2 else step_tag_fallback ch
+  | CommentOpen2 -> if ch == "-" then InComment CommentBody else step_tag_fallback ch
+  | CommentBody -> if ch == "-" then InComment CommentDash1 else InComment CommentBody
+  | CommentDash1 -> if ch == "-" then InComment CommentDash2 else InComment CommentBody
+  | CommentDash2 -> step_comment_dash2 ch
+
+step_after_eq : String -> TagParseState
+let step_after_eq ch =
+  if ch == ">" then
+    TextMode
+  else if Ascii.is_whitespace ch then
+    InTag TagAfterEq
+  else if ch == "\"" || ch == "'" then
+    InTag (TagQuoted ch)
+  else
+    InTag TagUnquoted
+
+step_unquoted : String -> TagParseState
+let step_unquoted ch =
+  if ch == ">" then
+    TextMode
+  else if Ascii.is_whitespace ch then
+    InTag TagBody
+  else
+    InTag TagUnquoted
+
+step_tag_attr : TagAttrState -> String -> TagParseState
+let step_tag_attr astate ch =
+  match astate with
+  | TagBody -> step_tag_fallback ch
+  | TagAfterEq -> step_after_eq ch
+  | TagUnquoted -> step_unquoted ch
+  | TagQuoted quote -> if ch == quote then InTag TagBody else InTag (TagQuoted quote)
+
 strip_tag_step : TagParseState -> String -> (TagParseState, String)
 let strip_tag_step state ch =
   match state with
-  | TextMode -> if ch == "<" then (TagMode None, "") else (TextMode, ch)
-  | TagMode None ->
-    if ch == ">" then
-      (TextMode, "")
-    else if ch == "\"" || ch == "'" then
-      (TagMode (Some ch), "")
-    else
-      (TagMode None, "")
-  | TagMode (Some quote) -> if ch == quote then (TagMode None, "") else (TagMode (Some quote), "")
+  | TextMode -> if ch == "<" then (TagStart, "") else (TextMode, ch)
+  | TagStart ->
+    let next = if ch == "!" then InComment CommentOpen1 else step_tag_fallback ch
+    (next, "")
+  | InComment cstate -> (step_comment cstate ch, "")
+  | InTag astate -> (step_tag_attr astate ch, "")
 
 strip_html_tags : String -> String
 let strip_html_tags text =
@@ -304,9 +353,10 @@ let decode_html_entities text =
   | [] -> ""
   | [first, ...rest] -> first ++ String.join "" (List.map decode_entity_segment rest)
 
-/// Strips HTML tags (`<...>`, respecting quoted attribute values) and decodes
-/// `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`, and `&nbsp;` (to ASCII space) in
-/// a single non-recursive pass so escaped markup is never double-decoded.
+/// Strips HTML comments (`<!-- ... -->`) and tags (`<...>`, respecting quoted
+/// attribute values) and decodes `&amp;`, `&lt;`, `&gt;`, `&quot;`, `&#39;`,
+/// and `&nbsp;` (to ASCII space) in a single non-recursive pass so escaped
+/// markup is never double-decoded.
 ///
 /// ```flick
 /// import Flint.Safe as Safe
@@ -409,7 +459,10 @@ let is_windows_reserved_name name =
 
 has_safe_filename_chars : String -> Bool
 let has_safe_filename_chars raw =
-  not (String.contains "/" raw) && not (String.contains "\\" raw) && not (has_control_or_del raw)
+  not (String.contains "/" raw)
+    && not (String.contains "\\" raw)
+    && not (String.contains ":" raw)
+    && not (has_control_or_del raw)
 
 has_safe_filename_shape : String -> Bool
 let has_safe_filename_shape raw =
@@ -420,10 +473,12 @@ let has_safe_filename_shape raw =
     && not (String.ends_with " " raw)
 
 /// Parses a safe single filename (`SafeFilename`), rejecting empty strings,
-/// names exceeding 255 UTF-8 bytes, `"/"` or `"\\"` separators, NUL and ASCII
-/// control characters (`<= 31` and `127`), `"."` and `".."`, trailing dots or
-/// spaces, and case-insensitive Windows reserved device names (`CON`, `PRN`,
-/// `AUX`, `NUL`, `COM1`..`COM9`, `LPT1`..`LPT9`, with or without extensions).
+/// names exceeding 255 UTF-8 bytes, path separators (`"/"`, `"\\"`), `":"`
+/// (illegal on Windows and used for NTFS Alternate Data Streams such as
+/// `"CON:stream"`), NUL and ASCII control characters (`<= 31` and `127`),
+/// `"."` and `".."`, trailing dots or spaces, and case-insensitive Windows
+/// reserved device names (`CON`, `PRN`, `AUX`, `NUL`, `COM1`..`COM9`,
+/// `LPT1`..`LPT9`, with or without extensions).
 ///
 /// ```flick
 /// import Flint.Safe as Safe
@@ -451,14 +506,13 @@ filename_value : SafeFilename -> String
 let filename_value (SafeFilename raw) = raw
 
 is_safe_header_char : String -> Bool
-let is_safe_header_char ch =
-  match Ascii.code_point ch with
-  | Some cp -> cp == ascii_tab || (cp > ascii_control_max && cp != ascii_del)
-  | None -> false
+let is_safe_header_char ch = ch == "\t" || Ascii.is_printable ch
 
-/// Strips HTTP header-injection characters from `value`, removing `CR`, `LF`,
-/// `NUL`, all ASCII control characters `< 32` except horizontal tab (`\t`), and
-/// `DEL` (`127`).
+/// Strips unsafe HTTP header characters from `value`, keeping only printable
+/// ASCII (`0x20`..`0x7E`) and horizontal tab (`\t`, `0x09`) per RFC 9110 §5.5.
+/// Removes `CR`, `LF`, `NUL`, ASCII and C1 control characters, `DEL` (`0x7F`),
+/// and non-ASCII characters (including Unicode whitespace such as `U+00A0` and
+/// `U+2028`).
 ///
 /// ```flick
 /// import Flint.Safe as Safe
@@ -483,7 +537,7 @@ is_valid_csp_name_char : String -> Bool
 let is_valid_csp_name_char ch = Ascii.is_alnum ch || ch == "-"
 
 is_valid_csp_source_char : String -> Bool
-let is_valid_csp_source_char ch = not (is_control_or_del ch) && ch != ";" && ch != "," && ch != " "
+let is_valid_csp_source_char ch = Ascii.is_printable ch && ch != ";" && ch != "," && ch != " "
 
 validate_csp_name : String -> Result SafeError String
 let validate_csp_name name =
@@ -519,8 +573,8 @@ let validate_csp_sources sources =
 ///
 /// Fails with `EmptyDirective` if `name` or any source token is empty, or with
 /// `HeaderInjection` if `name` is not an ASCII token (`[A-Za-z0-9-]+`) or any
-/// source contains `CR`, `LF`, `NUL`, `";"`, `","`, whitespace, or control
-/// characters. An empty `sources` list is permitted for valueless directives
+/// source contains non-printable ASCII, non-ASCII characters, `";"`, `","`, or
+/// whitespace. An empty `sources` list is permitted for valueless directives
 /// such as `upgrade-insecure-requests`.
 ///
 /// ```flick

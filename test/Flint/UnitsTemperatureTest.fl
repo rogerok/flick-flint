@@ -80,6 +80,10 @@ let reference_point_tests = [
       expect_below_zero "c -273.16" (Temperature.celsius (-273.16)),
       expect_below_zero "c -300" (Temperature.celsius (-300.0)),
       expect_below_zero "f -460" (Temperature.fahrenheit (-460.0)),
+      expect_below_zero "f -4e307" (Temperature.fahrenheit (-4e307)),
+      expect_ok "f 1e308" (Temperature.fahrenheit 1e308) (fun hot ->
+        Test.is_true "f 1e308 finite positive K" (Temperature.to_kelvin hot > 0.0)
+      ),
       Test.equal (Err Units.NonFiniteValue) (Temperature.kelvin Float.nan),
       Test.equal (Err Units.NonFiniteValue) (Temperature.kelvin Float.infinity),
       Test.equal (Err Units.NonFiniteValue) (Temperature.celsius (-Float.infinity)),
@@ -116,6 +120,12 @@ let delta_and_affine_tests = [
                 (Temperature.delta_fahrenheit (-Float.infinity)),
               Test.equal (Err Units.NonFiniteValue) (Temperature.delta_scale Float.nan dk),
               Test.equal (Err Units.NonFiniteValue) (Temperature.delta_scale 1e308 dk),
+              expect_ok "df 5e307" (Temperature.delta_fahrenheit 5e307) (fun huge_pos ->
+                Test.is_true "delta_f 5e307 > 0" (Temperature.delta_to_kelvin huge_pos > 0.0)
+              ),
+              expect_ok "df -5e307" (Temperature.delta_fahrenheit (-5e307)) (fun huge_neg ->
+                Test.is_true "delta_f -5e307 < 0" (Temperature.delta_to_kelvin huge_neg < 0.0)
+              ),
             ]
           )
         )

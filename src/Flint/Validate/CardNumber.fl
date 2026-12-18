@@ -5,10 +5,16 @@
 ///
 /// Both `Show` (`CardNumber("************4242")`) and `Display`
 /// (`"************4242"`) mask all digits except the final 4 by default so
-/// payment card numbers never leak into logs or error traces. Call `digits`
-/// explicitly when the raw PAN is required (for example when forwarding to a
-/// payment processor), and note that `json` serializes the full canonical
-/// digits for lossless round-trip persistence.
+/// validated payment card numbers do not leak into logs or diagnostics. Call
+/// `digits` explicitly when the raw PAN is required (for example when
+/// forwarding to a payment processor), and note that `json` serializes the
+/// full canonical digits for lossless round-trip persistence while returning a
+/// static error message (never echoing raw input) on decode failure.
+///
+/// Note that `parse` returns `Err (InvalidCardNumber raw)` carrying the
+/// rejected input string; callers should not log raw `InvalidCardNumber` error
+/// payloads because a mistyped PAN may differ from a live card number by a
+/// single digit.
 ///
 /// ```flick
 /// import Flint.Validate.CardNumber as CardNumber
@@ -294,6 +300,8 @@ let network (CardNumber raw) =
 ///
 /// Note that unlike `Show` and `Display` (which mask the PAN), `json` encodes
 /// full canonical digits so valid `CardNumber` values round-trip losslessly.
+/// Decode failures return a static `SchemaError` message without echoing the
+/// raw input string.
 ///
 /// ```flick
 /// import Codec
@@ -308,7 +316,7 @@ let json =
     (fun raw ->
       match parse raw with
       | Ok card -> Ok card
-      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+      | Err _ -> Err (SchemaError [{ path = "(root)"; message = "invalid payment card number" }])
     )
     digits
     String.json

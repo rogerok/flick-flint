@@ -69,6 +69,10 @@ let gen_header_dirty =
         "\u{1B}",
         "\u{1F}",
         "\u{7F}",
+        "\u{85}",
+        "\u{A0}",
+        "\u{2028}",
+        "é",
         ";",
       ]))
 
@@ -126,6 +130,11 @@ let html_and_csv_tests = [
           (Safe.html_to_text "&lt;script&gt;alert(1)&lt;/script&gt;"),
         Test.equal "hello " (Safe.html_to_text "hello <img src=x onerror=alert(1)"),
         Test.equal "a &unknown; b & c" (Safe.html_to_text "a &unknown; b & c"),
+        Test.equal "visible" (Safe.html_to_text "<!-- don't break -->visible"),
+        Test.equal "visible" (Safe.html_to_text "<!-- a -> b -- c --->visible"),
+        Test.equal "visible" (Safe.html_to_text "<p title=Bob's>visible</p>"),
+        Test.equal "visible" (Safe.html_to_text "<p title=Bob's data-x='a > b'>visible</p>"),
+        Test.equal "ok" (Safe.html_to_text "<!DOCTYPE html><p title = \"1 > 0\">ok</p>"),
       ]
     ),
   Test.test "escape_csv_formula neutralizes OWASP trigger prefixes only" (fun () ->
@@ -266,6 +275,12 @@ let filename_tests = [
                     Test.equal
                       (Err (Safe.UnsafeFilename "CON .txt"))
                       (Safe.parse_filename "CON .txt"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "CON:stream"))
+                      (Safe.parse_filename "CON:stream"),
+                    Test.equal
+                      (Err (Safe.UnsafeFilename "file:ads"))
+                      (Safe.parse_filename "file:ads"),
                   ]
                 )
               )
@@ -279,12 +294,14 @@ let filename_tests = [
 header_csp_hsts_tests : List Test.Test
 let header_csp_hsts_tests = [
   Test.test
-    "sanitize_header_value strips CR, LF, NUL, controls, and DEL while keeping HTAB"
+    "sanitize_header_value keeps printable ASCII and HTAB while stripping controls and non-ASCII"
     (fun () ->
       Test.all [
         Test.equal "okSet-Cookie: evil=1" (Safe.sanitize_header_value "ok\r\nSet-Cookie: evil=1"),
         Test.equal "a\tb c" (Safe.sanitize_header_value "a\tb\u{00}\u{07}\u{1F}\u{7F} c"),
         Test.equal "" (Safe.sanitize_header_value "\r\n\u{00}\u{7F}"),
+        Test.equal "ab" (Safe.sanitize_header_value "a\u{85}\u{A0}\u{2028}b"),
+        Test.equal "caf" (Safe.sanitize_header_value "café"),
       ]
     ),
   Test.test "Csp builds safe policies and rejects empty directives and header injection" (fun () ->
@@ -323,6 +340,18 @@ let header_csp_hsts_tests = [
         Test.equal
           (Err (Safe.HeaderInjection "https://a.com\u{00}"))
           (Safe.csp_directive "img-src" ["https://a.com\u{00}"] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "https://a.com\u{85}"))
+          (Safe.csp_directive "img-src" ["https://a.com\u{85}"] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "https://a.com\u{A0}evil"))
+          (Safe.csp_directive "img-src" ["https://a.com\u{A0}evil"] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "https://a.com\u{2028}evil"))
+          (Safe.csp_directive "img-src" ["https://a.com\u{2028}evil"] Safe.csp_empty),
+        Test.equal
+          (Err (Safe.HeaderInjection "https://café.example"))
+          (Safe.csp_directive "img-src" ["https://café.example"] Safe.csp_empty),
       ]
     )
   ),
@@ -370,6 +399,9 @@ let codec_tests = [
             Test.is_true
               "reserved filename JSON rejected"
               (is_schema_err (decode_json_str Safe.filename_json "\"CON.txt\"")),
+            Test.is_true
+              "NTFS ADS filename JSON rejected"
+              (is_schema_err (decode_json_str Safe.filename_json "\"CON:stream\"")),
           ]
         )
       )
@@ -418,6 +450,10 @@ let property_tests = [
         Test.is_true "no LF" (not (String.contains "\n" clean)),
         Test.is_true "no NUL" (not (String.contains "\u{00}" clean)),
         Test.is_true "no DEL" (not (String.contains "\u{7F}" clean)),
+        Test.is_true "no NEL U+0085" (not (String.contains "\u{85}" clean)),
+        Test.is_true "no NBSP U+00A0" (not (String.contains "\u{A0}" clean)),
+        Test.is_true "no LS U+2028" (not (String.contains "\u{2028}" clean)),
+        Test.is_true "no non-ASCII" (not (String.contains "é" clean)),
         Test.equal clean (Safe.sanitize_header_value clean),
       ]
     ),

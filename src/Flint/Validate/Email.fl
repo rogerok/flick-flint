@@ -2,9 +2,11 @@
 ///
 /// `parse` enforces a single `@`, an unquoted ASCII dot-atom local part of
 /// 1..64 characters, and an ASCII multi-label domain of at most 253 characters
-/// whose labels are 1..63 characters without leading or trailing hyphens and
-/// whose top-level domain is at least 2 ASCII letters. The domain is
-/// canonicalized to lowercase while the local part preserves its original case.
+/// (enforcing `local <= 64` and `domain <= 253` independently without an
+/// additional 254-character combined-length cap) whose labels are 1..63
+/// characters without leading or trailing hyphens and whose top-level domain is
+/// at least 2 ASCII letters. The domain is canonicalized to lowercase while the
+/// local part preserves its original case.
 ///
 /// ```flick
 /// import Flint.Validate.Email as Email
@@ -118,7 +120,9 @@ let is_valid_domain part =
 /// Validates a single `@`, a 1..64 character ASCII dot-atom local part without
 /// leading, trailing, or consecutive dots, and a domain of at most 253
 /// characters containing at least two valid 1..63 character ASCII labels ending
-/// in an alphabetic TLD of at least 2 letters. Canonicalizes the domain to
+/// in an alphabetic TLD of at least 2 letters. The `local <= 64` and
+/// `domain <= 253` limits are enforced independently (so a 64-character local
+/// part with a 253-character domain is accepted). Canonicalizes the domain to
 /// lowercase while preserving the local part's case.
 ///
 /// ```flick

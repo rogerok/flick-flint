@@ -345,12 +345,19 @@ let card_invalid_tests = [
   ),
   Test.test "CardNumber.json round-trips full canonical digits and rejects bad Luhn" (fun () ->
     expect_ok "card" (CardNumber.parse "4242 4242 4242 4242") (fun card ->
+      let bad_err = decode_json_str CardNumber.json "\"4242424242424243\""
+      let err_hides_pan =
+        match bad_err with
+        | Err err ->
+          let rendered = show err
+          not (String.contains "4242" rendered)
+            && String.contains "invalid payment card number" rendered
+        | Ok _ -> false
       Test.all [
         Test.equal (Ok card) (roundtrip_json CardNumber.json card),
         Test.equal (Ok card) (decode_json_str CardNumber.json "\"4242-4242-4242-4242\""),
-        Test.is_true
-          "rejects bad Luhn"
-          (is_schema_err (decode_json_str CardNumber.json "\"4242424242424243\"")),
+        Test.is_true "rejects bad Luhn" (is_schema_err bad_err),
+        Test.is_true "decode error does not echo raw PAN" err_hides_pan,
       ]
     )
   ),
