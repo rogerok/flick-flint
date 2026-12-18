@@ -1,0 +1,492 @@
+module Flint.ValidateFinanceIdTest exposing (tests)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.CardNumber as CardNumber
+import Flint.Validate.Error exposing (ValidationError(..))
+import Flint.Validate.Iban as Iban
+import Flint.Validate.Isbn as Isbn
+import Gen
+import Json
+import Test
+
+expect_ok : String -> Result ValidationError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+is_schema_err : Result SchemaError a -> Bool
+let is_schema_err res =
+  match res with
+  | Err _ -> true
+  | Ok _ -> false
+
+mod97_step : Int -> String -> Int
+let mod97_step rem ch =
+  match Ascii.digit_value ch with
+  | Some d -> (rem * 10 + d) % 97
+  | None ->
+    match Ascii.code_point ch with
+    | Some cp -> (rem * 100 + (cp - 55)) % 97
+    | None -> rem
+
+build_valid_iban : String -> String -> String
+let build_valid_iban country bban_text =
+  let rearranged = bban_text ++ country ++ "00"
+  let rem = List.fold_left mod97_step 0 (String.chars rearranged)
+  let check = Ascii.pad_zero_left 2 (Int.to_string (98 - rem))
+  country ++ check ++ bban_text
+
+gen_exact_chars : Int -> List String -> Gen.Gen String
+let gen_exact_chars count alphabet =
+  let step = Gen.one_of alphabet
+  build : Int -> Gen.Gen String
+  let rec build remaining =
+    if remaining <= 1 then
+      step
+    else
+      Gen.map (fun (h, t) -> h ++ t) (Gen.pair step (build (remaining - 1)))
+  build count
+
+digit_alphabet : List String
+let digit_alphabet = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+alnum_upper_alphabet : List String
+let alnum_upper_alphabet = [
+  "0",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+  "W",
+  "X",
+  "Z",
+]
+
+gen_valid_iban : Gen.Gen String
+let gen_valid_iban =
+  let countries = [
+    ("NO", 15),
+    ("BE", 16),
+    ("NL", 18),
+    ("DE", 22),
+    ("GB", 22),
+    ("ES", 24),
+    ("FR", 27),
+  ]
+  Gen.map
+    (fun ((country, total_len), raw_bban) ->
+      build_valid_iban country (String.slice 0 (total_len - 4) raw_bban)
+    )
+    (Gen.pair (Gen.one_of countries) (gen_exact_chars 23 alnum_upper_alphabet))
+
+luhn_body_step : (Bool, Int) -> Int -> (Bool, Int)
+let luhn_body_step (should_double, acc) d =
+  if should_double then
+    let dbl = d * 2
+    (false, acc + (if dbl > 9 then dbl - 9 else dbl))
+  else
+    (true, acc + d)
+
+luhn_check_digit : String -> String
+let luhn_check_digit body =
+  let digits = body |> String.chars |> List.filter_map Ascii.digit_value |> List.reverse
+  let (_, total) = List.fold_left luhn_body_step (true, 0) digits
+  Int.to_string ((10 - (total % 10)) % 10)
+
+gen_valid_card : Gen.Gen String
+let gen_valid_card =
+  Gen.map
+    (fun (total_len, raw_digits) ->
+      let body = String.slice 0 (total_len - 1) raw_digits
+      body ++ luhn_check_digit body
+    )
+    (Gen.pair (Gen.int 13 19) (gen_exact_chars 18 digit_alphabet))
+
+isbn10_check_char : String -> String
+let isbn10_check_char body9 =
+  let weighted =
+    body9
+    |> String.chars
+    |> List.map_indexed (fun idx ch -> Option.map ((10 - idx) *) (Ascii.digit_value ch))
+    |> List.get_somes
+    |> List.sum
+  let check = (11 - (weighted % 11)) % 11
+  if check == 10 then "X" else Int.to_string check
+
+gen_valid_isbn10 : Gen.Gen String
+let gen_valid_isbn10 = Gen.map (_1 ++ isbn10_check_char _1) (gen_exact_chars 9 digit_alphabet)
+
+isbn13_check_char : String -> String
+let isbn13_check_char body12 =
+  let weighted =
+    body12
+    |> String.chars
+    |> List.map_indexed (fun idx ch ->
+      Option.map ((if idx % 2 == 0 then 1 else 3) *) (Ascii.digit_value ch)
+    )
+    |> List.get_somes
+    |> List.sum
+  Int.to_string ((10 - (weighted % 10)) % 10)
+
+gen_valid_isbn13 : Gen.Gen String
+let gen_valid_isbn13 =
+  Gen.map
+    (fun (prefix, body9) ->
+      let body12 = prefix ++ body9
+      body12 ++ isbn13_check_char body12
+    )
+    (Gen.pair (Gen.one_of ["978", "979"]) (gen_exact_chars 9 digit_alphabet))
+
+iban_valid_tests : List Test.Test
+let iban_valid_tests = [
+  Test.test
+    "Iban.parse accepts real international IBAN vectors and formats in groups of 4"
+    (fun () ->
+      expect_ok "gb" (Iban.parse "gb82 west 1234 5698 7654 32") (fun gb ->
+        expect_ok "de" (Iban.parse "DE89370400440532013000") (fun de ->
+          expect_ok "fr" (Iban.parse "FR76 3000 6000 0112 3456 7890 189") (fun fr ->
+            expect_ok "no" (Iban.parse "NO9386011117947") (fun no_acc ->
+              expect_ok "mt" (Iban.parse "MT84MALT011000012345MTLCAST001S") (fun mt ->
+                Test.all [
+                  Test.equal "GB82WEST12345698765432" (Iban.value gb),
+                  Test.equal "GB82 WEST 1234 5698 7654 32" (Iban.formatted gb),
+                  Test.equal "GB" (Iban.country_code gb),
+                  Test.equal "82" (Iban.check_digits gb),
+                  Test.equal "WEST12345698765432" (Iban.bban gb),
+                  Test.equal "GB82WEST12345698765432" (display gb),
+                  Test.equal "Iban(\"GB82WEST12345698765432\")" (show gb),
+                  Test.equal "DE89 3704 0044 0532 0130 00" (Iban.formatted de),
+                  Test.equal "FR76 3000 6000 0112 3456 7890 189" (Iban.formatted fr),
+                  Test.equal "NO93 8601 1117 947" (Iban.formatted no_acc),
+                  Test.equal "MT" (Iban.country_code mt),
+                  Test.equal LT (compare de gb),
+                  Test.equal (hash gb) (hash gb),
+                ]
+              )
+            )
+          )
+        )
+      )
+    ),
+  Test.test
+    "Iban.parse accepts additional country table entries and valid 02/97/98 check digits"
+    (fun () ->
+      expect_ok "nl" (Iban.parse "NL91ABNA0417164300") (fun nl ->
+        expect_ok "ch" (Iban.parse "CH9300762011623852957") (fun ch ->
+          expect_ok "be02" (Iban.parse "BE02000000000063") (fun be02 ->
+            expect_ok "be97" (Iban.parse "BE97000000000002") (fun be97 ->
+              expect_ok "be98" (Iban.parse "BE98000000000081") (fun be98 ->
+                Test.all [
+                  Test.equal "NL" (Iban.country_code nl),
+                  Test.equal "CH" (Iban.country_code ch),
+                  Test.equal "02" (Iban.check_digits be02),
+                  Test.equal "97" (Iban.check_digits be97),
+                  Test.equal "98" (Iban.check_digits be98),
+                ]
+              )
+            )
+          )
+        )
+      )
+    ),
+]
+
+iban_invalid_tests : List Test.Test
+let iban_invalid_tests = [
+  Test.test
+    "Iban.parse rejects bad checksums, wrong lengths, unknown countries, and 00/01/99 checks"
+    (fun () ->
+      Test.all [
+        Test.equal (Err (InvalidIban "")) (Iban.parse ""),
+        Test.equal (Err (InvalidIban "DE89")) (Iban.parse "DE89"),
+        Test.equal
+          (Err (InvalidIban "DE88370400440532013000"))
+          (Iban.parse "DE88370400440532013000"),
+        Test.equal
+          (Err (InvalidIban "GB83WEST12345698765432"))
+          (Iban.parse "GB83WEST12345698765432"),
+        Test.equal
+          (Err (InvalidIban "FR7530006000011234567890189"))
+          (Iban.parse "FR7530006000011234567890189"),
+        Test.equal (Err (InvalidIban "DE8937040044053201300")) (Iban.parse "DE8937040044053201300"),
+        Test.equal
+          (Err (InvalidIban "ZZ82WEST12345698765432"))
+          (Iban.parse "ZZ82WEST12345698765432"),
+        Test.equal
+          (Err (InvalidIban "DE89-3704-0044-0532-0130-00"))
+          (Iban.parse "DE89-3704-0044-0532-0130-00"),
+        Test.equal (Err (InvalidIban "BE00000000000002")) (Iban.parse "BE00000000000002"),
+        Test.equal (Err (InvalidIban "BE01000000000081")) (Iban.parse "BE01000000000081"),
+        Test.equal (Err (InvalidIban "BE99000000000063")) (Iban.parse "BE99000000000063"),
+      ]
+    ),
+  Test.test "Iban.json round-trips electronic form and rejects corrupted JSON IBANs" (fun () ->
+    expect_ok "de" (Iban.parse "DE89 3704 0044 0532 0130 00") (fun de ->
+      Test.all [
+        Test.equal (Ok de) (roundtrip_json Iban.json de),
+        Test.equal (Ok de) (decode_json_str Iban.json "\"de89 3704 0044 0532 0130 00\""),
+        Test.is_true
+          "rejects bad check"
+          (is_schema_err (decode_json_str Iban.json "\"DE88370400440532013000\"")),
+      ]
+    )
+  ),
+]
+
+card_valid_tests : List Test.Test
+let card_valid_tests = [
+  Test.test
+    "CardNumber.parse validates Luhn, classifies networks, and masks Show/Display"
+    (fun () ->
+      expect_ok "visa" (CardNumber.parse "4242 4242 4242 4242") (fun visa ->
+        expect_ok "mc5" (CardNumber.parse "5555-5555-5555-4444") (fun mc5 ->
+          expect_ok "mc2" (CardNumber.parse "2221 0000 0000 0009") (fun mc2 ->
+            expect_ok "amex" (CardNumber.parse "3782 822463 10005") (fun amex ->
+              expect_ok "disc" (CardNumber.parse "6011 1111 1111 1117") (fun disc ->
+                expect_ok "mir" (CardNumber.parse "2200 0000 0000 0004") (fun mir ->
+                  expect_ok "other" (CardNumber.parse "3530 1113 3330 0000") (fun other ->
+                    Test.all [
+                      Test.equal "4242424242424242" (CardNumber.digits visa),
+                      Test.equal "4242" (CardNumber.last4 visa),
+                      Test.equal "************4242" (CardNumber.masked visa),
+                      Test.equal "************4242" (display visa),
+                      Test.equal "CardNumber(\"************4242\")" (show visa),
+                      Test.is_true "show hides PAN" (not (String.contains "42424242" (show visa))),
+                      Test.is_true
+                        "display hides PAN"
+                        (not (String.contains "42424242" (display visa))),
+                      Test.equal "***********0005" (CardNumber.masked amex),
+                      Test.equal CardNumber.Visa (CardNumber.network visa),
+                      Test.equal CardNumber.Mastercard (CardNumber.network mc5),
+                      Test.equal CardNumber.Mastercard (CardNumber.network mc2),
+                      Test.equal CardNumber.Amex (CardNumber.network amex),
+                      Test.equal CardNumber.Discover (CardNumber.network disc),
+                      Test.equal CardNumber.Mir (CardNumber.network mir),
+                      Test.equal CardNumber.Other (CardNumber.network other),
+                      Test.equal "Mastercard" (display CardNumber.Mastercard),
+                      Test.equal "Mir" (display CardNumber.Mir),
+                      Test.equal LT (compare CardNumber.Visa CardNumber.Mastercard),
+                      Test.equal (hash visa) (hash visa),
+                    ]
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+  Test.test
+    "CardNumber.network handles 13/19-digit Visa and extended Discover/Mir prefixes"
+    (fun () ->
+      expect_ok "v13" (CardNumber.parse "4111111111119") (fun v13 ->
+        expect_ok "v19" (CardNumber.parse "4000000000000000006") (fun v19 ->
+          expect_ok "d65" (CardNumber.parse "6500000000000002") (fun d65 ->
+            expect_ok "d644" (CardNumber.parse "6440000000000005") (fun d644 ->
+              expect_ok "d622" (CardNumber.parse "6221260000000000") (fun d622 ->
+                expect_ok "mir2204" (CardNumber.parse "2204000000000000") (fun mir4 ->
+                  Test.all [
+                    Test.equal CardNumber.Visa (CardNumber.network v13),
+                    Test.equal CardNumber.Visa (CardNumber.network v19),
+                    Test.equal CardNumber.Discover (CardNumber.network d65),
+                    Test.equal CardNumber.Discover (CardNumber.network d644),
+                    Test.equal CardNumber.Discover (CardNumber.network d622),
+                    Test.equal CardNumber.Mir (CardNumber.network mir4),
+                  ]
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+]
+
+card_invalid_tests : List Test.Test
+let card_invalid_tests = [
+  Test.test "CardNumber.parse rejects bad Luhn, out-of-range lengths, and non-digits" (fun () ->
+    Test.all [
+      Test.equal (Err (InvalidCardNumber "")) (CardNumber.parse ""),
+      Test.equal
+        (Err (InvalidCardNumber "4242 4242 4242 4243"))
+        (CardNumber.parse "4242 4242 4242 4243"),
+      Test.equal (Err (InvalidCardNumber "411111111117")) (CardNumber.parse "411111111117"),
+      Test.equal
+        (Err (InvalidCardNumber "40000000000000000002"))
+        (CardNumber.parse "40000000000000000002"),
+      Test.equal
+        (Err (InvalidCardNumber "4242_4242_4242_4242"))
+        (CardNumber.parse "4242_4242_4242_4242"),
+      Test.equal
+        (Err (InvalidCardNumber "4242 4242 4242 424a"))
+        (CardNumber.parse "4242 4242 4242 424a"),
+    ]
+  ),
+  Test.test "CardNumber.json round-trips full canonical digits and rejects bad Luhn" (fun () ->
+    expect_ok "card" (CardNumber.parse "4242 4242 4242 4242") (fun card ->
+      Test.all [
+        Test.equal (Ok card) (roundtrip_json CardNumber.json card),
+        Test.equal (Ok card) (decode_json_str CardNumber.json "\"4242-4242-4242-4242\""),
+        Test.is_true
+          "rejects bad Luhn"
+          (is_schema_err (decode_json_str CardNumber.json "\"4242424242424243\"")),
+      ]
+    )
+  ),
+]
+
+isbn_tests : List Test.Test
+let isbn_tests = [
+  Test.test "Isbn.parse handles ISBN-10 (with x/X), ISBN-13 (978/979), and to_isbn13" (fun () ->
+    expect_ok "i10" (Isbn.parse "0-306-40615-2") (fun i10 ->
+      expect_ok "i10x" (Isbn.parse "0 8044 2957 x") (fun i10x ->
+        expect_ok "i13" (Isbn.parse "978-0-306-40615-7") (fun i13 ->
+          expect_ok "i13_979" (Isbn.parse "979-10-90636-07-1") (fun i13_979 ->
+            let conv10 = Isbn.to_isbn13 i10
+            let conv10x = Isbn.to_isbn13 i10x
+            Test.all [
+              Test.equal "0306406152" (Isbn.value i10),
+              Test.equal Isbn.Isbn10 (Isbn.format i10),
+              Test.equal "080442957X" (Isbn.value i10x),
+              Test.equal "080442957X" (display i10x),
+              Test.equal "Isbn(\"080442957X\")" (show i10x),
+              Test.equal i13 conv10,
+              Test.equal "9780804429573" (Isbn.value conv10x),
+              Test.equal Isbn.Isbn13 (Isbn.format conv10x),
+              Test.equal i13 (Isbn.to_isbn13 i13),
+              Test.equal "9791090636071" (Isbn.value i13_979),
+              Test.equal Isbn.Isbn13 (Isbn.format i13_979),
+              Test.equal LT (compare i10 i13),
+              Test.equal LT (compare Isbn.Isbn10 Isbn.Isbn13),
+              Test.equal (hash i13) (hash conv10),
+            ]
+          )
+        )
+      )
+    )
+  ),
+  Test.test
+    "Isbn.parse rejects bad checksums, misplaced X, non-978/979 prefixes, and bad JSON"
+    (fun () ->
+      expect_ok "valid" (Isbn.parse "978-0-306-40615-7") (fun valid ->
+        Test.all [
+          Test.equal (Err (InvalidIsbn "")) (Isbn.parse ""),
+          Test.equal (Err (InvalidIsbn "0-306-40615-3")) (Isbn.parse "0-306-40615-3"),
+          Test.equal (Err (InvalidIsbn "X-306-40615-2")) (Isbn.parse "X-306-40615-2"),
+          Test.equal (Err (InvalidIsbn "978-0-306-40615-8")) (Isbn.parse "978-0-306-40615-8"),
+          Test.equal (Err (InvalidIsbn "977-0-306-40615-8")) (Isbn.parse "977-0-306-40615-8"),
+          Test.equal (Err (InvalidIsbn "978030640615")) (Isbn.parse "978030640615"),
+          Test.equal (Err (InvalidIsbn "97803064061570")) (Isbn.parse "97803064061570"),
+          Test.equal (Ok valid) (roundtrip_json Isbn.json valid),
+          Test.equal (Ok valid) (decode_json_str Isbn.json "\"978-0-306-40615-7\""),
+          Test.is_true
+            "rejects bad ISBN JSON"
+            (is_schema_err (decode_json_str Isbn.json "\"978-0-306-40615-8\"")),
+        ]
+      )
+    ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "Iban round-trips value, formatted, lowercase formatted, parts, and JSON"
+    gen_valid_iban
+    (fun raw ->
+      expect_ok "gen_iban" (Iban.parse raw) (fun iban ->
+        let grouped = Iban.formatted iban
+        let reconstructed = Iban.country_code iban ++ Iban.check_digits iban ++ Iban.bban iban
+        Test.all [
+          Test.equal raw (Iban.value iban),
+          Test.equal raw reconstructed,
+          Test.equal (Ok iban) (Iban.parse (Iban.value iban)),
+          Test.equal (Ok iban) (Iban.parse grouped),
+          Test.equal (Ok iban) (Iban.parse (String.to_lower grouped)),
+          Test.equal (Ok iban) (roundtrip_json Iban.json iban),
+        ]
+      )
+    ),
+  Test.property
+    "CardNumber round-trips digits and JSON while masked/Show/Display hide all leading digits"
+    gen_valid_card
+    (fun raw ->
+      expect_ok "gen_card" (CardNumber.parse raw) (fun card ->
+        let tail = CardNumber.last4 card
+        let mask = CardNumber.masked card
+        let stars = String.repeat (String.length raw - 4) "*"
+        Test.all [
+          Test.equal raw (CardNumber.digits card),
+          Test.equal (Ok card) (CardNumber.parse (CardNumber.digits card)),
+          Test.equal (stars ++ tail) mask,
+          Test.equal mask (display card),
+          Test.equal ("CardNumber(" ++ show mask ++ ")") (show card),
+          Test.equal (Ok card) (roundtrip_json CardNumber.json card),
+        ]
+      )
+    ),
+  Test.property
+    "ISBN-10 round-trips parse/value/JSON and converts idempotently to valid ISBN-13"
+    gen_valid_isbn10
+    (fun raw ->
+      expect_ok "gen_isbn10" (Isbn.parse raw) (fun book ->
+        let converted = Isbn.to_isbn13 book
+        Test.all [
+          Test.equal raw (Isbn.value book),
+          Test.equal Isbn.Isbn10 (Isbn.format book),
+          Test.equal (Ok book) (Isbn.parse (Isbn.value book)),
+          Test.equal Isbn.Isbn13 (Isbn.format converted),
+          Test.equal converted (Isbn.to_isbn13 converted),
+          Test.equal (Ok converted) (Isbn.parse (Isbn.value converted)),
+          Test.is_true
+            "978 prefix preserves 9-digit body"
+            (String.starts_with ("978" ++ String.slice 0 9 raw) (Isbn.value converted)),
+          Test.equal (Ok book) (roundtrip_json Isbn.json book),
+        ]
+      )
+    ),
+  Test.property
+    "ISBN-13 round-trips parse/value/JSON and is fixed by to_isbn13"
+    gen_valid_isbn13
+    (fun raw ->
+      expect_ok "gen_isbn13" (Isbn.parse raw) (fun book ->
+        Test.all [
+          Test.equal raw (Isbn.value book),
+          Test.equal Isbn.Isbn13 (Isbn.format book),
+          Test.equal book (Isbn.to_isbn13 book),
+          Test.equal (Ok book) (Isbn.parse (Isbn.value book)),
+          Test.equal (Ok book) (roundtrip_json Isbn.json book),
+        ]
+      )
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "iban valid" iban_valid_tests,
+  Test.group "iban invalid and json" iban_invalid_tests,
+  Test.group "card number valid" card_valid_tests,
+  Test.group "card number invalid and json" card_invalid_tests,
+  Test.group "isbn" isbn_tests,
+  Test.group "properties" property_tests,
+]

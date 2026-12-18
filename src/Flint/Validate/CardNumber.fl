@@ -1,0 +1,314 @@
+/// Validated payment card Primary Account Numbers (`CardNumber`) verified with
+/// the ISO/IEC 7812-1 Luhn checksum and IIN/BIN network classification.
+///
+/// ### Security: Default PAN Masking
+///
+/// Both `Show` (`CardNumber("************4242")`) and `Display`
+/// (`"************4242"`) mask all digits except the final 4 by default so
+/// payment card numbers never leak into logs or error traces. Call `digits`
+/// explicitly when the raw PAN is required (for example when forwarding to a
+/// payment processor), and note that `json` serializes the full canonical
+/// digits for lossless round-trip persistence.
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let card = CardNumber.parse "4242 4242 4242 4242"
+/// let safe = Result.map CardNumber.masked card
+/// ```
+module Flint.Validate.CardNumber exposing (
+  CardNetwork(..),
+  CardNumber,
+  digits,
+  json,
+  last4,
+  masked,
+  network,
+  parse,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+min_pan_digits : Int
+let min_pan_digits = 13
+
+max_pan_digits : Int
+let max_pan_digits = 19
+
+visible_tail_digits : Int
+let visible_tail_digits = 4
+
+luhn_modulus : Int
+let luhn_modulus = 10
+
+luhn_max_single_digit : Int
+let luhn_max_single_digit = 9
+
+visa_short_length : Int
+let visa_short_length = 13
+
+standard_pan_length : Int
+let standard_pan_length = 16
+
+amex_pan_length : Int
+let amex_pan_length = 15
+
+prefix_len_2 : Int
+let prefix_len_2 = 2
+
+prefix_len_3 : Int
+let prefix_len_3 = 3
+
+prefix_len_4 : Int
+let prefix_len_4 = 4
+
+prefix_len_6 : Int
+let prefix_len_6 = 6
+
+mc_prefix2_min : Int
+let mc_prefix2_min = 51
+
+mc_prefix2_max : Int
+let mc_prefix2_max = 55
+
+mc_prefix4_min : Int
+let mc_prefix4_min = 2221
+
+mc_prefix4_max : Int
+let mc_prefix4_max = 2720
+
+discover_prefix3_min : Int
+let discover_prefix3_min = 644
+
+discover_prefix3_max : Int
+let discover_prefix3_max = 649
+
+discover_prefix6_min : Int
+let discover_prefix6_min = 622126
+
+discover_prefix6_max : Int
+let discover_prefix6_max = 622925
+
+mir_prefix4_min : Int
+let mir_prefix4_min = 2200
+
+mir_prefix4_max : Int
+let mir_prefix4_max = 2204
+
+/// Major payment card network identified from the card's Issuer Identification
+/// Number (IIN/BIN) prefix and length.
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let brand = CardNumber.Visa
+/// ```
+type CardNetwork = Visa | Mastercard | Amex | Discover | Mir | Other
+  deriving Eq, Ord, Hash, Show
+
+instance Display CardNetwork =
+  let display brand =
+    match brand with
+    | Visa -> "Visa"
+    | Mastercard -> "Mastercard"
+    | Amex -> "Amex"
+    | Discover -> "Discover"
+    | Mir -> "Mir"
+    | Other -> "Other"
+
+/// A Luhn-validated payment card number of 13..19 digits.
+///
+/// `Show` and `Display` always emit the masked representation
+/// (`"************4242"` / `CardNumber("************4242")`) so PANs do not
+/// accidentally leak into logs. Use `digits` explicitly when raw PAN digits
+/// are needed.
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let card = CardNumber.parse "4242-4242-4242-4242"
+/// ```
+opaque type CardNumber = CardNumber String
+
+instance Eq CardNumber =
+  let eq (CardNumber a) (CardNumber b) = a == b
+
+instance Hash CardNumber =
+  let hash (CardNumber a) = hash a
+
+instance Show CardNumber =
+  let show card = "CardNumber(" ++ show (masked card) ++ ")"
+
+instance Display CardNumber =
+  let display card = masked card
+
+luhn_double : Int -> Int
+let luhn_double d =
+  let doubled = d * 2
+  if doubled > luhn_max_single_digit then doubled - luhn_max_single_digit else doubled
+
+luhn_step : (Bool, Int) -> Int -> (Bool, Int)
+let luhn_step (should_double, total) d =
+  if should_double then (false, total + luhn_double d) else (true, total + d)
+
+passes_luhn : String -> Bool
+let passes_luhn raw =
+  let parsed_digits = raw |> String.chars |> List.filter_map Ascii.digit_value
+  if List.length parsed_digits != String.length raw then
+    false
+  else
+    let (_, sum) = List.fold_left luhn_step (false, 0) (List.reverse parsed_digits)
+    sum % luhn_modulus == 0
+
+/// Parses and validates a payment card number.
+///
+/// Strips ASCII space (`" "`) and hyphen (`"-"`) separators, requires 13..19
+/// ASCII digits with no other characters, and verifies the ISO/IEC 7812-1 Luhn
+/// checksum.
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let ok = CardNumber.parse "4242 4242 4242 4242"
+/// let bad = CardNumber.parse "4242 4242 4242 4243"
+/// ```
+parse : String -> Result ValidationError CardNumber
+let parse raw =
+  let cleaned = raw |> String.replace_all " " "" |> String.replace_all "-" ""
+  let len = String.length cleaned
+  let valid =
+    len >= min_pan_digits
+      && len <= max_pan_digits
+      && List.all Ascii.is_digit (String.chars cleaned)
+      && passes_luhn cleaned
+  if valid then Ok (CardNumber cleaned) else Err (InvalidCardNumber raw)
+
+/// Explicitly extracts the full unmasked canonical PAN digit string.
+///
+/// Avoid logging the returned value; prefer `masked`, `Display`, or `Show` for
+/// user interfaces and diagnostics.
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let raw = Result.map CardNumber.digits (CardNumber.parse "4242 4242 4242 4242")
+/// ```
+digits : CardNumber -> String
+let digits (CardNumber raw) = raw
+
+/// Returns the final 4 digits of a `CardNumber`.
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let tail = Result.map CardNumber.last4 (CardNumber.parse "4242 4242 4242 4242")
+/// ```
+last4 : CardNumber -> String
+let last4 (CardNumber raw) =
+  let len = String.length raw
+  String.slice (len - visible_tail_digits) len raw
+
+/// Returns the masked PAN where every leading digit is replaced with `"*"`
+/// and only the final 4 digits remain visible (for example
+/// `"************4242"`).
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let safe = Result.map CardNumber.masked (CardNumber.parse "4242 4242 4242 4242")
+/// ```
+masked : CardNumber -> String
+let masked card =
+  let CardNumber raw = card
+  let hidden_count = String.length raw - visible_tail_digits
+  String.repeat hidden_count "*" ++ last4 card
+
+prefix_int : Int -> String -> Int
+let prefix_int width raw = Option.with_default 0 (Int.parse (String.slice 0 width raw))
+
+is_visa : Int -> String -> Bool
+let is_visa len raw =
+  String.starts_with "4" raw
+    && (len == visa_short_length || len == standard_pan_length || len == max_pan_digits)
+
+is_mastercard : Int -> String -> Bool
+let is_mastercard len raw =
+  let p2 = prefix_int prefix_len_2 raw
+  let p4 = prefix_int prefix_len_4 raw
+  len == standard_pan_length
+    && ((p2 >= mc_prefix2_min && p2 <= mc_prefix2_max)
+      || (p4 >= mc_prefix4_min && p4 <= mc_prefix4_max))
+
+is_amex : Int -> String -> Bool
+let is_amex len raw =
+  len == amex_pan_length && (String.starts_with "34" raw || String.starts_with "37" raw)
+
+is_discover : Int -> String -> Bool
+let is_discover len raw =
+  let p3 = prefix_int prefix_len_3 raw
+  let p6 = prefix_int prefix_len_6 raw
+  let matches_prefix =
+    String.starts_with "6011" raw
+      || String.starts_with "65" raw
+      || (p3 >= discover_prefix3_min && p3 <= discover_prefix3_max)
+      || (p6 >= discover_prefix6_min && p6 <= discover_prefix6_max)
+  len >= standard_pan_length && len <= max_pan_digits && matches_prefix
+
+is_mir : Int -> String -> Bool
+let is_mir len raw =
+  let p4 = prefix_int prefix_len_4 raw
+  len >= standard_pan_length
+    && len <= max_pan_digits
+    && p4 >= mir_prefix4_min
+    && p4 <= mir_prefix4_max
+
+/// Classifies the payment network of a `CardNumber` from its IIN/BIN prefix
+/// and PAN length (`Visa`, `Mastercard`, `Amex`, `Discover`, `Mir`, or
+/// `Other`).
+///
+/// ```flick
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let brand = Result.map CardNumber.network (CardNumber.parse "4242 4242 4242 4242")
+/// ```
+network : CardNumber -> CardNetwork
+let network (CardNumber raw) =
+  let len = String.length raw
+  if is_visa len raw then
+    Visa
+  else if is_mastercard len raw then
+    Mastercard
+  else if is_amex len raw then
+    Amex
+  else if is_discover len raw then
+    Discover
+  else if is_mir len raw then
+    Mir
+  else
+    Other
+
+/// Canonical JSON codec encoding the full canonical PAN `digits` as a JSON
+/// string and decoding JSON strings via `parse`.
+///
+/// Note that unlike `Show` and `Display` (which mask the PAN), `json` encodes
+/// full canonical digits so valid `CardNumber` values round-trip losslessly.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.CardNumber as CardNumber
+///
+/// let encoded =
+///   CardNumber.parse "4242 4242 4242 4242" |> Result.map (Codec.encode_result CardNumber.json)
+/// ```
+json : PureCodec Json CardNumber
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok card -> Ok card
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    digits
+    String.json

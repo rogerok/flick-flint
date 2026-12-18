@@ -1,0 +1,188 @@
+/// Validated email addresses (`Email`) following practical RFC 5321/5322 rules.
+///
+/// `parse` enforces a single `@`, an unquoted ASCII dot-atom local part of
+/// 1..64 characters, and an ASCII multi-label domain of at most 253 characters
+/// whose labels are 1..63 characters without leading or trailing hyphens and
+/// whose top-level domain is at least 2 ASCII letters. The domain is
+/// canonicalized to lowercase while the local part preserves its original case.
+///
+/// ```flick
+/// import Flint.Validate.Email as Email
+///
+/// let addr = Email.parse "Alice.Smith+tag@Example.COM"
+/// let canonical = Result.map Email.value addr
+/// ```
+module Flint.Validate.Email exposing (
+  Email,
+  domain,
+  json,
+  local,
+  parse,
+  value,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+max_local_length : Int
+let max_local_length = 64
+
+max_domain_length : Int
+let max_domain_length = 253
+
+max_label_length : Int
+let max_label_length = 63
+
+min_domain_labels : Int
+let min_domain_labels = 2
+
+min_tld_length : Int
+let min_tld_length = 2
+
+local_special_chars : String
+let local_special_chars = ".!#$%&'*+/=?^_`{|}~-"
+
+type alias EmailFields = { local : String; domain : String }
+
+/// A validated email address with case-preserved local part and lowercase
+/// canonical domain.
+///
+/// ```flick
+/// import Flint.Validate.Email as Email
+///
+/// let addr = Email.parse "user@example.org"
+/// ```
+opaque type Email = Email EmailFields
+
+instance Eq Email =
+  let eq (Email a) (Email b) = a.local == b.local && a.domain == b.domain
+
+instance Ord Email =
+  let compare a b = compare (value a) (value b)
+
+instance Hash Email =
+  let hash a = hash (value a)
+
+instance Show Email =
+  let show a = "Email(" ++ show (value a) ++ ")"
+
+instance Display Email =
+  let display a = value a
+
+is_local_char : String -> Bool
+let is_local_char ch =
+  String.length ch == 1 && (Ascii.is_alnum ch || String.contains ch local_special_chars)
+
+is_valid_local : String -> Bool
+let is_valid_local part =
+  let len = String.length part
+  let valid_dots =
+    not (String.starts_with "." part)
+      && not (String.ends_with "." part)
+      && not (String.contains ".." part)
+  len >= 1 && len <= max_local_length && valid_dots && List.all is_local_char (String.chars part)
+
+is_domain_label_char : String -> Bool
+let is_domain_label_char ch = Ascii.is_alnum ch || ch == "-"
+
+is_valid_domain_label : String -> Bool
+let is_valid_domain_label label =
+  let len = String.length label
+  let valid_hyphens = not (String.starts_with "-" label) && not (String.ends_with "-" label)
+  len >= 1
+    && len <= max_label_length
+    && valid_hyphens
+    && List.all is_domain_label_char (String.chars label)
+
+is_valid_tld : String -> Bool
+let is_valid_tld tld =
+  String.length tld >= min_tld_length && List.all Ascii.is_alpha (String.chars tld)
+
+is_valid_domain : String -> Bool
+let is_valid_domain part =
+  let len = String.length part
+  let labels = String.split "." part
+  let has_valid_tld =
+    match List.last labels with
+    | Some tld -> is_valid_tld tld
+    | None -> false
+  len >= 1
+    && len <= max_domain_length
+    && List.length labels >= min_domain_labels
+    && List.all is_valid_domain_label labels
+    && has_valid_tld
+
+/// Parses and canonicalizes an email address.
+///
+/// Validates a single `@`, a 1..64 character ASCII dot-atom local part without
+/// leading, trailing, or consecutive dots, and a domain of at most 253
+/// characters containing at least two valid 1..63 character ASCII labels ending
+/// in an alphabetic TLD of at least 2 letters. Canonicalizes the domain to
+/// lowercase while preserving the local part's case.
+///
+/// ```flick
+/// import Flint.Validate.Email as Email
+///
+/// let ok = Email.parse "Alice@EXAMPLE.COM"
+/// let bad = Email.parse "alice..bob@example.com"
+/// ```
+parse : String -> Result ValidationError Email
+let parse raw =
+  match String.split "@" raw with
+  | [local_part, domain_part] ->
+    if is_valid_local local_part && is_valid_domain domain_part then
+      Ok (Email { local = local_part; domain = String.to_lower domain_part })
+    else
+      Err (InvalidEmail raw)
+  | _ -> Err (InvalidEmail raw)
+
+/// Returns the canonical `"local@domain"` string representation of an `Email`.
+///
+/// ```flick
+/// import Flint.Validate.Email as Email
+///
+/// let canonical = Result.map Email.value (Email.parse "Ada@Example.ORG")
+/// ```
+value : Email -> String
+let value (Email e) = e.local ++ "@" ++ e.domain
+
+/// Returns the case-preserved local part before `"@"`.
+///
+/// ```flick
+/// import Flint.Validate.Email as Email
+///
+/// let user = Result.map Email.local (Email.parse "Ada.Lovelace@Example.ORG")
+/// ```
+local : Email -> String
+let local (Email e) = e.local
+
+/// Returns the lowercase canonical domain part after `"@"`.
+///
+/// ```flick
+/// import Flint.Validate.Email as Email
+///
+/// let host = Result.map Email.domain (Email.parse "Ada@Example.ORG")
+/// ```
+domain : Email -> String
+let domain (Email e) = e.domain
+
+/// Canonical JSON codec encoding and decoding an `Email` as a JSON string
+/// validated via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Email as Email
+///
+/// let encoded = Email.parse "ada@example.org" |> Result.map (Codec.encode_result Email.json)
+/// ```
+json : PureCodec Json Email
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok addr -> Ok addr
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

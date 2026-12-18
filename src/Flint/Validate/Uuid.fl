@@ -1,0 +1,220 @@
+/// Validated canonical Universally Unique Identifiers (`Uuid`) in 8-4-4-4-12
+/// hyphenated hexadecimal form, with version/variant inspection and nil/max
+/// predicates per RFC 4122 and RFC 9562.
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let id = Uuid.parse "550E8400-E29B-41D4-A716-446655440000"
+/// let ver = Result.map Uuid.version id
+/// ```
+module Flint.Validate.Uuid exposing (
+  Uuid,
+  UuidVariant(..),
+  is_max,
+  is_nil,
+  json,
+  parse,
+  value,
+  variant,
+  version,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+uuid_length : Int
+let uuid_length = 36
+
+hyphen_pos_1 : Int
+let hyphen_pos_1 = 8
+
+hyphen_pos_2 : Int
+let hyphen_pos_2 = 13
+
+hyphen_pos_3 : Int
+let hyphen_pos_3 = 18
+
+hyphen_pos_4 : Int
+let hyphen_pos_4 = 23
+
+version_nibble_index : Int
+let version_nibble_index = 14
+
+variant_nibble_index : Int
+let variant_nibble_index = 19
+
+variant_ncs_max : Int
+let variant_ncs_max = 7
+
+variant_rfc4122_max : Int
+let variant_rfc4122_max = 11
+
+variant_microsoft_max : Int
+let variant_microsoft_max = 13
+
+nil_uuid_text : String
+let nil_uuid_text = "00000000-0000-0000-0000-000000000000"
+
+max_uuid_text : String
+let max_uuid_text = "ffffffff-ffff-ffff-ffff-ffffffffffff"
+
+/// The variant layout field encoded in the most-significant bits of the 17th
+/// hexadecimal digit of a `Uuid` (RFC 4122 §4.1.1 / RFC 9562 §4.1).
+///
+/// - `Ncs`: `0xxx` (`0`..`7`), reserved for Apollo NCS backward compatibility
+/// - `Rfc4122`: `10xx` (`8`..`b`), standard RFC 4122 / RFC 9562 layout
+/// - `Microsoft`: `110x` (`c`..`d`), reserved for Microsoft COM/DCOM GUIDs
+/// - `Future`: `111x` (`e`..`f`), reserved for future definition
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let layout = Uuid.Rfc4122
+/// ```
+type UuidVariant = Ncs | Rfc4122 | Microsoft | Future
+  deriving Eq, Ord, Hash, Show
+
+/// A validated UUID stored in canonical lowercase 8-4-4-4-12 hyphenated hex
+/// form.
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let id = Uuid.parse "018f3b2a-7c10-7d2e-9b4a-123456789abc"
+/// ```
+opaque type Uuid = Uuid String
+
+instance Eq Uuid =
+  let eq (Uuid a) (Uuid b) = a == b
+
+instance Ord Uuid =
+  let compare (Uuid a) (Uuid b) = compare a b
+
+instance Hash Uuid =
+  let hash (Uuid a) = hash a
+
+instance Show Uuid =
+  let show (Uuid a) = "Uuid(" ++ show a ++ ")"
+
+instance Display Uuid =
+  let display (Uuid a) = a
+
+is_hyphen_index : Int -> Bool
+let is_hyphen_index idx =
+  idx == hyphen_pos_1 || idx == hyphen_pos_2 || idx == hyphen_pos_3 || idx == hyphen_pos_4
+
+is_valid_uuid_slot : Int -> String -> Bool
+let is_valid_uuid_slot = (if is_hyphen_index _1 then _2 == "-" else Ascii.is_hex_digit _2)
+
+is_valid_uuid_text : String -> Bool
+let is_valid_uuid_text raw =
+  let chars = String.chars raw
+  String.length raw == uuid_length
+    && List.length chars == uuid_length
+    && List.all identity (List.map_indexed is_valid_uuid_slot chars)
+
+/// Parses a canonical 8-4-4-4-12 hyphenated UUID string, normalizing
+/// hexadecimal letters to lowercase.
+///
+/// Rejects strings missing hyphens, non-canonical lengths, or non-hexadecimal
+/// characters with `InvalidUuid`.
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let ok = Uuid.parse "550E8400-E29B-41D4-A716-446655440000"
+/// let bad = Uuid.parse "550e8400e29b41d4a716446655440000"
+/// ```
+parse : String -> Result ValidationError Uuid
+let parse raw =
+  if is_valid_uuid_text raw then Ok (Uuid (String.to_lower raw)) else Err (InvalidUuid raw)
+
+/// Returns the canonical lowercase 8-4-4-4-12 hexadecimal string of a `Uuid`.
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let text = Result.map Uuid.value (Uuid.parse "550E8400-E29B-41D4-A716-446655440000")
+/// ```
+value : Uuid -> String
+let value (Uuid raw) = raw
+
+nibble_at : Int -> String -> Int
+let nibble_at idx raw =
+  Option.with_default 0 (String.char_at idx raw |> Option.bind Ascii.hex_digit_value)
+
+/// Returns the 4-bit version nibble (`0`..`15`) extracted from the 13th
+/// hexadecimal digit of a `Uuid`.
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let v4 = Result.map Uuid.version (Uuid.parse "550e8400-e29b-41d4-a716-446655440000")
+/// ```
+version : Uuid -> Int
+let version (Uuid raw) = nibble_at version_nibble_index raw
+
+/// Returns the `UuidVariant` decoded from the 17th hexadecimal digit of a
+/// `Uuid`.
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let v = Result.map Uuid.variant (Uuid.parse "550e8400-e29b-41d4-a716-446655440000")
+/// ```
+variant : Uuid -> UuidVariant
+let variant (Uuid raw) =
+  let n = nibble_at variant_nibble_index raw
+  if n <= variant_ncs_max then
+    Ncs
+  else if n <= variant_rfc4122_max then
+    Rfc4122
+  else if n <= variant_microsoft_max then
+    Microsoft
+  else
+    Future
+
+/// Returns `true` when the `Uuid` is the all-zero Nil UUID
+/// (`00000000-0000-0000-0000-000000000000`).
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let nil = Result.map Uuid.is_nil (Uuid.parse "00000000-0000-0000-0000-000000000000")
+/// ```
+is_nil : Uuid -> Bool
+let is_nil (Uuid raw) = raw == nil_uuid_text
+
+/// Returns `true` when the `Uuid` is the all-ones Max UUID
+/// (`ffffffff-ffff-ffff-ffff-ffffffffffff`).
+///
+/// ```flick
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let max = Result.map Uuid.is_max (Uuid.parse "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF")
+/// ```
+is_max : Uuid -> Bool
+let is_max (Uuid raw) = raw == max_uuid_text
+
+/// Canonical JSON codec encoding and decoding a `Uuid` as a JSON string
+/// validated via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let encoded =
+///   Uuid.parse "550e8400-e29b-41d4-a716-446655440000" |> Result.map (Codec.encode_result Uuid.json)
+/// ```
+json : PureCodec Json Uuid
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok id -> Ok id
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

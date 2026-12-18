@@ -1,0 +1,221 @@
+/// Validated International Standard Book Numbers (`Isbn`) supporting both
+/// ISBN-10 (mod-11 with `X` check digit) and ISBN-13 (`978`/`979` prefix with
+/// mod-10 alternating weights 1 and 3), plus lossless ISBN-10 to ISBN-13
+/// conversion.
+///
+/// ```flick
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let book = Isbn.parse "0-8044-2957-X"
+/// let isbn13 = Result.map (fun b -> Isbn.value (Isbn.to_isbn13 b)) book
+/// ```
+module Flint.Validate.Isbn exposing (
+  Isbn,
+  IsbnFormat(..),
+  format,
+  json,
+  parse,
+  to_isbn13,
+  value,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+isbn10_length : Int
+let isbn10_length = 10
+
+isbn10_body_length : Int
+let isbn10_body_length = 9
+
+isbn13_length : Int
+let isbn13_length = 13
+
+isbn10_modulus : Int
+let isbn10_modulus = 11
+
+isbn10_check_x_value : Int
+let isbn10_check_x_value = 10
+
+isbn13_modulus : Int
+let isbn13_modulus = 10
+
+isbn13_odd_weight : Int
+let isbn13_odd_weight = 3
+
+isbn13_bookland_prefix : String
+let isbn13_bookland_prefix = "978"
+
+isbn13_alt_prefix : String
+let isbn13_alt_prefix = "979"
+
+/// Distinguishes between legacy 10-character (`Isbn10`) and current 13-digit
+/// (`Isbn13`) book identifiers.
+///
+/// ```flick
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let fmt = Isbn.Isbn13
+/// ```
+type IsbnFormat = Isbn10 | Isbn13
+  deriving Eq, Ord, Hash, Show
+
+/// A validated ISBN stored in canonical unhyphenated form (`10` characters
+/// with uppercase `'X'` check digit, or `13` decimal digits starting with
+/// `"978"` or `"979"`).
+///
+/// ```flick
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let book = Isbn.parse "978-0-306-40615-7"
+/// ```
+opaque type Isbn = Isbn String
+
+instance Eq Isbn =
+  let eq (Isbn a) (Isbn b) = a == b
+
+instance Ord Isbn =
+  let compare (Isbn a) (Isbn b) = compare a b
+
+instance Hash Isbn =
+  let hash (Isbn a) = hash a
+
+instance Show Isbn =
+  let show (Isbn a) = "Isbn(" ++ show a ++ ")"
+
+instance Display Isbn =
+  let display (Isbn a) = a
+
+isbn10_char_value : Int -> String -> Option Int
+let isbn10_char_value idx ch =
+  if idx == isbn10_body_length && (ch == "X" || ch == "x") then
+    Some isbn10_check_x_value
+  else
+    Ascii.digit_value ch
+
+isbn10_weighted_term : Int -> String -> Option Int
+let isbn10_weighted_term idx ch = Option.map ((isbn10_length - idx) *) (isbn10_char_value idx ch)
+
+parse_isbn10 : String -> String -> Result ValidationError Isbn
+let parse_isbn10 raw cleaned =
+  let terms = List.map_indexed isbn10_weighted_term (String.chars cleaned)
+  let valid_terms = List.get_somes terms
+  if List.length valid_terms == isbn10_length && List.sum valid_terms % isbn10_modulus == 0 then
+    Ok (Isbn (String.to_upper cleaned))
+  else
+    Err (InvalidIsbn raw)
+
+isbn13_weight : Int -> Int
+let isbn13_weight idx = if idx % 2 == 0 then 1 else isbn13_odd_weight
+
+isbn13_weighted_term : Int -> String -> Option Int
+let isbn13_weighted_term idx ch = Option.map (isbn13_weight idx *) (Ascii.digit_value ch)
+
+has_isbn13_prefix : String -> Bool
+let has_isbn13_prefix cleaned =
+  String.starts_with isbn13_bookland_prefix cleaned || String.starts_with isbn13_alt_prefix cleaned
+
+parse_isbn13 : String -> String -> Result ValidationError Isbn
+let parse_isbn13 raw cleaned =
+  let terms = List.map_indexed isbn13_weighted_term (String.chars cleaned)
+  let valid_terms = List.get_somes terms
+  let valid =
+    has_isbn13_prefix cleaned
+      && List.length valid_terms == isbn13_length
+      && List.sum valid_terms % isbn13_modulus == 0
+  if valid then Ok (Isbn cleaned) else Err (InvalidIsbn raw)
+
+/// Parses and validates an ISBN-10 or ISBN-13 string.
+///
+/// Strips hyphens (`"-"`) and ASCII spaces (`" "`). Accepts valid ISBN-10
+/// values (9 digits plus a digit or `'X'`/`'x'` check digit passing mod-11,
+/// canonicalizing `'x'` to `'X'`) and valid ISBN-13 values (`"978"` or `"979"`
+/// prefix plus 10 more digits passing mod-10 with alternating weights 1 and 3).
+///
+/// ```flick
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let v10 = Isbn.parse "0-8044-2957-x"
+/// let v13 = Isbn.parse "978-0-306-40615-7"
+/// ```
+parse : String -> Result ValidationError Isbn
+let parse raw =
+  let cleaned = raw |> String.replace_all "-" "" |> String.replace_all " " ""
+  let len = String.length cleaned
+  if len == isbn10_length then
+    parse_isbn10 raw cleaned
+  else if len == isbn13_length then
+    parse_isbn13 raw cleaned
+  else
+    Err (InvalidIsbn raw)
+
+/// Returns the canonical unhyphenated ISBN string (uppercase `'X'` for
+/// ISBN-10).
+///
+/// ```flick
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let canonical = Result.map Isbn.value (Isbn.parse "0-8044-2957-x")
+/// ```
+value : Isbn -> String
+let value (Isbn raw) = raw
+
+/// Returns whether the `Isbn` is `Isbn10` or `Isbn13`.
+///
+/// ```flick
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let fmt = Result.map Isbn.format (Isbn.parse "0-306-40615-2")
+/// ```
+format : Isbn -> IsbnFormat
+let format (Isbn raw) = if String.length raw == isbn10_length then Isbn10 else Isbn13
+
+compute_isbn13_check : String -> String
+let compute_isbn13_check prefix12 =
+  let sum =
+    prefix12
+    |> String.chars
+    |> List.map_indexed isbn13_weighted_term
+    |> List.get_somes
+    |> List.sum
+  let check = (isbn13_modulus - (sum % isbn13_modulus)) % isbn13_modulus
+  Int.to_string check
+
+/// Losslessly converts an `Isbn10` to its equivalent `Isbn13` by prepending
+/// `"978"` to the first 9 digits and recomputing the ISBN-13 check digit.
+/// Returns an `Isbn13` unchanged (identity).
+///
+/// ```flick
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let converted = Result.map Isbn.to_isbn13 (Isbn.parse "0-306-40615-2")
+/// ```
+to_isbn13 : Isbn -> Isbn
+let to_isbn13 isbn =
+  match format isbn with
+  | Isbn13 -> isbn
+  | Isbn10 ->
+    let Isbn raw = isbn
+    let prefix12 = isbn13_bookland_prefix ++ String.slice 0 isbn10_body_length raw
+    Isbn (prefix12 ++ compute_isbn13_check prefix12)
+
+/// Canonical JSON codec encoding and decoding an `Isbn` as a JSON string
+/// validated via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Isbn as Isbn
+///
+/// let encoded = Isbn.parse "978-0-306-40615-7" |> Result.map (Codec.encode_result Isbn.json)
+/// ```
+json : PureCodec Json Isbn
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok book -> Ok book
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

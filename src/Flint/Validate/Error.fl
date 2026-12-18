@@ -1,0 +1,33 @@
+/// Shared structured-identifier validation errors returned by `Flint.Validate`
+/// parsers.
+///
+/// ```flick
+/// import Flint.Validate.Error as Error
+///
+/// let err = Error.InvalidEmail "not-an-email"
+/// ```
+module Flint.Validate.Error exposing (ValidationError(..))
+
+/// Failure modes returned by `Flint.Validate` structured-identifier parsers.
+///
+/// Each variant carries the rejected raw input string so callers can surface
+/// actionable diagnostics without losing the failing value.
+///
+/// ```flick
+/// import Flint.Validate.Error as Error
+///
+/// let bad_email = Error.InvalidEmail "missing-at.example.com"
+/// let bad_uuid = Error.InvalidUuid "not-a-uuid"
+/// ```
+type ValidationError =
+  | InvalidEmail String
+  | InvalidUuid String
+  | InvalidIban String
+  | InvalidCardNumber String
+  | InvalidIsbn String
+  | InvalidSlug String
+  | InvalidE164 String
+  | InvalidHex String
+  | InvalidBase64 String
+  | InvalidUsername String
+  deriving Eq, Show

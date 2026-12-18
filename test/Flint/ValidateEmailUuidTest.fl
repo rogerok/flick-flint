@@ -1,0 +1,344 @@
+module Flint.ValidateEmailUuidTest exposing (tests)
+
+import Codec
+import Flint.Validate.Email as Email
+import Flint.Validate.Error exposing (ValidationError(..))
+import Flint.Validate.Uuid as Uuid
+import Gen
+import Json
+import Test
+
+expect_ok : String -> Result ValidationError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+is_schema_err : Result SchemaError a -> Bool
+let is_schema_err res =
+  match res with
+  | Err _ -> true
+  | Ok _ -> false
+
+gen_local_atom : Gen.Gen String
+let gen_local_atom =
+  let chars = ["a", "B", "z", "0", "9", "_", "+", "-", "!", "#", "$", "%", "'"]
+  Gen.map
+    (fun (head, tail) -> head ++ String.join "" tail)
+    (Gen.pair (Gen.one_of ["a", "A", "m", "Z", "7"]) (Gen.list 8 (Gen.one_of chars)))
+
+gen_valid_local : Gen.Gen String
+let gen_valid_local =
+  Gen.map
+    (fun ((a, b), use_dot) -> if use_dot then a ++ "." ++ b else a)
+    (Gen.pair (Gen.pair gen_local_atom gen_local_atom) Gen.bool)
+
+gen_domain_label : Gen.Gen String
+let gen_domain_label =
+  let mid_chars = ["a", "B", "x", "0", "9", "-"]
+  Gen.map
+    (fun ((head, mid), tail) -> head ++ String.join "" mid ++ tail)
+    (Gen.pair
+      (Gen.pair (Gen.one_of ["a", "E", "k", "2"]) (Gen.list 6 (Gen.one_of mid_chars)))
+      (Gen.one_of ["b", "Z", "9"]))
+
+gen_valid_tld : Gen.Gen String
+let gen_valid_tld = Gen.one_of ["com", "ORG", "Net", "io", "dev", "Co", "museum"]
+
+gen_valid_email_parts : Gen.Gen (String, String)
+let gen_valid_email_parts =
+  Gen.map
+    (fun ((local_part, label), (sub, (tld, use_sub))) ->
+      let dom = if use_sub then sub ++ "." ++ label ++ "." ++ tld else label ++ "." ++ tld
+      (local_part, dom)
+    )
+    (Gen.pair
+      (Gen.pair gen_valid_local gen_domain_label)
+      (Gen.pair gen_domain_label (Gen.pair gen_valid_tld Gen.bool)))
+
+hex_alphabet : List String
+let hex_alphabet = [
+  "0",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "a",
+  "b",
+  "c",
+  "d",
+  "e",
+  "f",
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+]
+
+gen_hex_group : Int -> Gen.Gen String
+let gen_hex_group count =
+  let step = Gen.one_of hex_alphabet
+  build : Int -> Gen.Gen String
+  let rec build remaining =
+    if remaining <= 1 then
+      step
+    else
+      Gen.map (fun (h, t) -> h ++ t) (Gen.pair step (build (remaining - 1)))
+  build count
+
+gen_valid_uuid : Gen.Gen String
+let gen_valid_uuid =
+  let g8 = gen_hex_group 8
+  let g4 = gen_hex_group 4
+  let g12 = Gen.map (fun (a, (b, c)) -> a ++ b ++ c) (Gen.pair g4 (Gen.pair g4 g4))
+  Gen.map
+    (fun ((a, b), (c, (d, e))) -> a ++ "-" ++ b ++ "-" ++ c ++ "-" ++ d ++ "-" ++ e)
+    (Gen.pair (Gen.pair g8 g4) (Gen.pair g4 (Gen.pair g4 g12)))
+
+email_valid_tests : List Test.Test
+let email_valid_tests = [
+  Test.test "Email.parse canonicalizes domain case while preserving local part case" (fun () ->
+    expect_ok "mixed" (Email.parse "Alice.Smith+tag@Example.COM") (fun addr ->
+      expect_ok "same_lower" (Email.parse "Alice.Smith+tag@example.com") (fun same ->
+        expect_ok "diff_local" (Email.parse "alice.smith+tag@example.com") (fun diff ->
+          Test.all [
+            Test.equal "Alice.Smith+tag" (Email.local addr),
+            Test.equal "example.com" (Email.domain addr),
+            Test.equal "Alice.Smith+tag@example.com" (Email.value addr),
+            Test.equal "Alice.Smith+tag@example.com" (display addr),
+            Test.equal "Email(\"Alice.Smith+tag@example.com\")" (show addr),
+            Test.equal same addr,
+            Test.equal (hash same) (hash addr),
+            Test.is_true "local case distinguishes emails" (addr != diff),
+            Test.equal LT (compare addr diff),
+          ]
+        )
+      )
+    )
+  ),
+  Test.test "Email.parse accepts RFC 5322 dot-atom special chars and boundary lengths" (fun () ->
+    let max_local = String.repeat 64 "a"
+    let max_label = String.repeat 63 "b"
+    let dom_253 =
+      max_label ++ "." ++ max_label ++ "." ++ max_label ++ "." ++ String.repeat 58 "c" ++ ".io"
+    expect_ok "specials" (Email.parse "a!#$%&'*+/=?^_`{|}~-z@sub-1.a--b.co.uk") (fun sp ->
+      expect_ok "max_local" (Email.parse (max_local ++ "@example.io")) (fun ml ->
+        expect_ok "max_dom" (Email.parse ("x@" ++ dom_253)) (fun md ->
+          Test.all [
+            Test.equal "a!#$%&'*+/=?^_`{|}~-z" (Email.local sp),
+            Test.equal "sub-1.a--b.co.uk" (Email.domain sp),
+            Test.equal 64 (String.length (Email.local ml)),
+            Test.equal 253 (String.length (Email.domain md)),
+          ]
+        )
+      )
+    )
+  ),
+]
+
+email_invalid_tests : List Test.Test
+let email_invalid_tests = [
+  Test.test "Email.parse rejects malformed local parts and @ counts" (fun () ->
+    let over_local = String.repeat 65 "a" ++ "@example.com"
+    Test.all [
+      Test.equal (Err (InvalidEmail "")) (Email.parse ""),
+      Test.equal (Err (InvalidEmail "missing-at.com")) (Email.parse "missing-at.com"),
+      Test.equal (Err (InvalidEmail "a@b@c.com")) (Email.parse "a@b@c.com"),
+      Test.equal (Err (InvalidEmail "@example.com")) (Email.parse "@example.com"),
+      Test.equal (Err (InvalidEmail "user@")) (Email.parse "user@"),
+      Test.equal (Err (InvalidEmail ".user@example.com")) (Email.parse ".user@example.com"),
+      Test.equal (Err (InvalidEmail "user.@example.com")) (Email.parse "user.@example.com"),
+      Test.equal (Err (InvalidEmail "a..b@example.com")) (Email.parse "a..b@example.com"),
+      Test.equal (Err (InvalidEmail "a b@example.com")) (Email.parse "a b@example.com"),
+      Test.equal
+        (Err (InvalidEmail "\"quoted\"@example.com"))
+        (Email.parse "\"quoted\"@example.com"),
+      Test.equal (Err (InvalidEmail "üser@example.com")) (Email.parse "üser@example.com"),
+      Test.equal (Err (InvalidEmail over_local)) (Email.parse over_local),
+    ]
+  ),
+  Test.test "Email.parse rejects invalid domains, labels, and TLDs" (fun () ->
+    let over_label = "a@" ++ String.repeat 64 "x" ++ ".com"
+    let label63 = String.repeat 63 "d"
+    let over_dom =
+      "a@" ++ label63 ++ "." ++ label63 ++ "." ++ label63 ++ "." ++ String.repeat 59 "e" ++ ".io"
+    Test.all [
+      Test.equal (Err (InvalidEmail "a@localhost")) (Email.parse "a@localhost"),
+      Test.equal (Err (InvalidEmail "a@example.c")) (Email.parse "a@example.c"),
+      Test.equal (Err (InvalidEmail "a@example.123")) (Email.parse "a@example.123"),
+      Test.equal (Err (InvalidEmail "a@example.c0m")) (Email.parse "a@example.c0m"),
+      Test.equal (Err (InvalidEmail "a@-example.com")) (Email.parse "a@-example.com"),
+      Test.equal (Err (InvalidEmail "a@example-.com")) (Email.parse "a@example-.com"),
+      Test.equal (Err (InvalidEmail "a@example..com")) (Email.parse "a@example..com"),
+      Test.equal (Err (InvalidEmail "a@.example.com")) (Email.parse "a@.example.com"),
+      Test.equal (Err (InvalidEmail "a@example.com.")) (Email.parse "a@example.com."),
+      Test.equal (Err (InvalidEmail "a@ex_ample.com")) (Email.parse "a@ex_ample.com"),
+      Test.equal (Err (InvalidEmail "a@exämple.com")) (Email.parse "a@exämple.com"),
+      Test.equal (Err (InvalidEmail over_label)) (Email.parse over_label),
+      Test.equal (Err (InvalidEmail over_dom)) (Email.parse over_dom),
+    ]
+  ),
+  Test.test "Email.json round-trips and rejects invalid JSON strings" (fun () ->
+    expect_ok "addr" (Email.parse "Ada@Example.ORG") (fun addr ->
+      Test.all [
+        Test.equal (Ok addr) (roundtrip_json Email.json addr),
+        Test.equal (Ok addr) (decode_json_str Email.json "\"Ada@EXAMPLE.ORG\""),
+        Test.is_true
+          "rejects invalid"
+          (is_schema_err (decode_json_str Email.json "\"bad..email@x.io\"")),
+      ]
+    )
+  ),
+]
+
+uuid_valid_tests : List Test.Test
+let uuid_valid_tests = [
+  Test.test "Uuid.parse normalizes case and inspects v4, v7, nil, and max UUIDs" (fun () ->
+    expect_ok "v4" (Uuid.parse "550E8400-E29B-41D4-A716-446655440000") (fun v4 ->
+      expect_ok "v7" (Uuid.parse "018f3b2a-7c10-7d2e-9b4a-123456789abc") (fun v7 ->
+        expect_ok "nil" (Uuid.parse "00000000-0000-0000-0000-000000000000") (fun nil_id ->
+          expect_ok "max" (Uuid.parse "FFFFFFFF-FFFF-FFFF-FFFF-FFFFFFFFFFFF") (fun max_id ->
+            Test.all [
+              Test.equal "550e8400-e29b-41d4-a716-446655440000" (Uuid.value v4),
+              Test.equal "550e8400-e29b-41d4-a716-446655440000" (display v4),
+              Test.equal "Uuid(\"550e8400-e29b-41d4-a716-446655440000\")" (show v4),
+              Test.equal 4 (Uuid.version v4),
+              Test.equal Uuid.Rfc4122 (Uuid.variant v4),
+              Test.is_true "v4 not nil" (not (Uuid.is_nil v4)),
+              Test.is_true "v4 not max" (not (Uuid.is_max v4)),
+              Test.equal 7 (Uuid.version v7),
+              Test.equal Uuid.Rfc4122 (Uuid.variant v7),
+              Test.equal 0 (Uuid.version nil_id),
+              Test.equal Uuid.Ncs (Uuid.variant nil_id),
+              Test.is_true "nil is_nil" (Uuid.is_nil nil_id),
+              Test.is_true "nil not max" (not (Uuid.is_max nil_id)),
+              Test.equal 15 (Uuid.version max_id),
+              Test.equal Uuid.Future (Uuid.variant max_id),
+              Test.is_true "max is_max" (Uuid.is_max max_id),
+              Test.is_true "max not nil" (not (Uuid.is_nil max_id)),
+              Test.equal LT (compare nil_id v4),
+              Test.equal LT (compare v4 max_id),
+              Test.equal (hash v4) (hash v4),
+            ]
+          )
+        )
+      )
+    )
+  ),
+  Test.test "Uuid.variant classifies all four RFC 4122 nibble ranges" (fun () ->
+    expect_ok "ncs" (Uuid.parse "00000000-0000-1000-7000-000000000000") (fun ncs ->
+      expect_ok "rfc" (Uuid.parse "00000000-0000-4000-b000-000000000000") (fun rfc ->
+        expect_ok "ms" (Uuid.parse "00000000-0000-4000-c000-000000000000") (fun ms ->
+          expect_ok "fut" (Uuid.parse "00000000-0000-4000-e000-000000000000") (fun fut ->
+            Test.all [
+              Test.equal Uuid.Ncs (Uuid.variant ncs),
+              Test.equal Uuid.Rfc4122 (Uuid.variant rfc),
+              Test.equal Uuid.Microsoft (Uuid.variant ms),
+              Test.equal Uuid.Future (Uuid.variant fut),
+              Test.equal LT (compare Uuid.Ncs Uuid.Rfc4122),
+              Test.equal LT (compare Uuid.Microsoft Uuid.Future),
+              Test.equal (hash Uuid.Rfc4122) (hash Uuid.Rfc4122),
+              Test.equal "Rfc4122" (show Uuid.Rfc4122),
+            ]
+          )
+        )
+      )
+    )
+  ),
+]
+
+uuid_invalid_tests : List Test.Test
+let uuid_invalid_tests = [
+  Test.test "Uuid.parse rejects non-canonical, unhyphenated, and non-hex strings" (fun () ->
+    Test.all [
+      Test.equal (Err (InvalidUuid "")) (Uuid.parse ""),
+      Test.equal
+        (Err (InvalidUuid "550e8400e29b41d4a716446655440000"))
+        (Uuid.parse "550e8400e29b41d4a716446655440000"),
+      Test.equal
+        (Err (InvalidUuid "{550e8400-e29b-41d4-a716-446655440000}"))
+        (Uuid.parse "{550e8400-e29b-41d4-a716-446655440000}"),
+      Test.equal
+        (Err (InvalidUuid "550e8400-e29b-41d4-a716-44665544000g"))
+        (Uuid.parse "550e8400-e29b-41d4-a716-44665544000g"),
+      Test.equal
+        (Err (InvalidUuid "550e8400e-29b-41d4-a716-446655440000"))
+        (Uuid.parse "550e8400e-29b-41d4-a716-446655440000"),
+      Test.equal
+        (Err (InvalidUuid "550e8400-e29b-41d4-a716-44665544000"))
+        (Uuid.parse "550e8400-e29b-41d4-a716-44665544000"),
+      Test.equal
+        (Err (InvalidUuid "550e8400-e29b-41d4-a716-4466554400000"))
+        (Uuid.parse "550e8400-e29b-41d4-a716-4466554400000"),
+    ]
+  ),
+  Test.test "Uuid.json round-trips, normalizes case, and rejects invalid strings" (fun () ->
+    expect_ok "id" (Uuid.parse "550e8400-e29b-41d4-a716-446655440000") (fun id ->
+      Test.all [
+        Test.equal (Ok id) (roundtrip_json Uuid.json id),
+        Test.equal (Ok id) (decode_json_str Uuid.json "\"550E8400-E29B-41D4-A716-446655440000\""),
+        Test.is_true "rejects invalid" (is_schema_err (decode_json_str Uuid.json "\"not-a-uuid\"")),
+      ]
+    )
+  ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "Email round-trips parse/value, preserves local case, lowercases domain idempotently, and round-trips JSON"
+    gen_valid_email_parts
+    (fun (local_part, dom_part) ->
+      let raw = local_part ++ "@" ++ dom_part
+      expect_ok "gen_email" (Email.parse raw) (fun addr ->
+        let upper_dom_raw = local_part ++ "@" ++ String.to_upper dom_part
+        Test.all [
+          Test.equal local_part (Email.local addr),
+          Test.equal (String.to_lower dom_part) (Email.domain addr),
+          Test.equal (Email.domain addr) (String.to_lower (Email.domain addr)),
+          Test.equal (Ok addr) (Email.parse (Email.value addr)),
+          Test.equal (Ok addr) (Email.parse upper_dom_raw),
+          Test.equal (Ok addr) (roundtrip_json Email.json addr),
+        ]
+      )
+    ),
+  Test.property
+    "Uuid round-trips parse/value, canonicalizes case, extracts version 0..15, and round-trips JSON"
+    gen_valid_uuid
+    (fun raw ->
+      expect_ok "gen_uuid" (Uuid.parse raw) (fun id ->
+        let ver = Uuid.version id
+        Test.all [
+          Test.equal (String.to_lower raw) (Uuid.value id),
+          Test.equal (Ok id) (Uuid.parse (Uuid.value id)),
+          Test.equal (Ok id) (Uuid.parse (String.to_upper (Uuid.value id))),
+          Test.is_true "version in 0..15" (ver >= 0 && ver <= 15),
+          Test.equal (Ok id) (roundtrip_json Uuid.json id),
+        ]
+      )
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "email valid" email_valid_tests,
+  Test.group "email invalid and json" email_invalid_tests,
+  Test.group "uuid valid" uuid_valid_tests,
+  Test.group "uuid invalid and json" uuid_invalid_tests,
+  Test.group "properties" property_tests,
+]

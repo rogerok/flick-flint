@@ -1,0 +1,330 @@
+/// Validated International Bank Account Numbers (`Iban`) per ISO 13616 with
+/// country-specific exact length verification and streaming ISO 7064 Mod 97-10
+/// checksum validation.
+///
+/// ### Supported ISO 13616 Country Lengths
+///
+/// `AD`(24), `AE`(23), `AL`(28), `AT`(20), `AZ`(28), `BA`(20), `BE`(16),
+/// `BG`(22), `BH`(22), `BR`(29), `BY`(28), `CH`(21), `CR`(22), `CY`(28),
+/// `CZ`(24), `DE`(22), `DK`(18), `DO`(28), `EE`(20), `EG`(29), `ES`(24),
+/// `FI`(18), `FO`(18), `FR`(27), `GB`(22), `GE`(22), `GI`(23), `GL`(18),
+/// `GR`(27), `GT`(28), `HR`(21), `HU`(28), `IE`(22), `IL`(23), `IQ`(23),
+/// `IS`(26), `IT`(27), `JO`(30), `KW`(30), `KZ`(20), `LB`(28), `LC`(32),
+/// `LI`(21), `LT`(20), `LU`(20), `LV`(21), `MC`(27), `MD`(24), `ME`(22),
+/// `MK`(19), `MR`(27), `MT`(31), `MU`(30), `NL`(18), `NO`(15), `PK`(24),
+/// `PL`(28), `PS`(29), `PT`(25), `QA`(29), `RO`(24), `RS`(22), `SA`(24),
+/// `SC`(31), `SE`(24), `SI`(19), `SK`(24), `SM`(27), `ST`(25), `SV`(28),
+/// `TL`(23), `TN`(24), `TR`(26), `UA`(29), `VA`(22), `VG`(24), `XK`(20).
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let account = Iban.parse "DE89 3704 0044 0532 0130 00"
+/// let pretty = Result.map Iban.formatted account
+/// ```
+module Flint.Validate.Iban exposing (
+  Iban,
+  bban,
+  check_digits,
+  country_code,
+  formatted,
+  json,
+  parse,
+  value,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+iban_header_length : Int
+let iban_header_length = 4
+
+iban_country_length : Int
+let iban_country_length = 2
+
+iban_group_size : Int
+let iban_group_size = 4
+
+min_check_digits : Int
+let min_check_digits = 2
+
+max_check_digits : Int
+let max_check_digits = 98
+
+mod97_divisor : Int
+let mod97_divisor = 97
+
+mod97_valid_remainder : Int
+let mod97_valid_remainder = 1
+
+decimal_base : Int
+let decimal_base = 10
+
+two_digit_shift : Int
+let two_digit_shift = 100
+
+ascii_upper_offset : Int
+let ascii_upper_offset = 55
+
+iban_country_lengths : List (String, Int)
+let iban_country_lengths = [
+  ("AD", 24),
+  ("AE", 23),
+  ("AL", 28),
+  ("AT", 20),
+  ("AZ", 28),
+  ("BA", 20),
+  ("BE", 16),
+  ("BG", 22),
+  ("BH", 22),
+  ("BR", 29),
+  ("BY", 28),
+  ("CH", 21),
+  ("CR", 22),
+  ("CY", 28),
+  ("CZ", 24),
+  ("DE", 22),
+  ("DK", 18),
+  ("DO", 28),
+  ("EE", 20),
+  ("EG", 29),
+  ("ES", 24),
+  ("FI", 18),
+  ("FO", 18),
+  ("FR", 27),
+  ("GB", 22),
+  ("GE", 22),
+  ("GI", 23),
+  ("GL", 18),
+  ("GR", 27),
+  ("GT", 28),
+  ("HR", 21),
+  ("HU", 28),
+  ("IE", 22),
+  ("IL", 23),
+  ("IQ", 23),
+  ("IS", 26),
+  ("IT", 27),
+  ("JO", 30),
+  ("KW", 30),
+  ("KZ", 20),
+  ("LB", 28),
+  ("LC", 32),
+  ("LI", 21),
+  ("LT", 20),
+  ("LU", 20),
+  ("LV", 21),
+  ("MC", 27),
+  ("MD", 24),
+  ("ME", 22),
+  ("MK", 19),
+  ("MR", 27),
+  ("MT", 31),
+  ("MU", 30),
+  ("NL", 18),
+  ("NO", 15),
+  ("PK", 24),
+  ("PL", 28),
+  ("PS", 29),
+  ("PT", 25),
+  ("QA", 29),
+  ("RO", 24),
+  ("RS", 22),
+  ("SA", 24),
+  ("SC", 31),
+  ("SE", 24),
+  ("SI", 19),
+  ("SK", 24),
+  ("SM", 27),
+  ("ST", 25),
+  ("SV", 28),
+  ("TL", 23),
+  ("TN", 24),
+  ("TR", 26),
+  ("UA", 29),
+  ("VA", 22),
+  ("VG", 24),
+  ("XK", 20),
+]
+
+/// A validated IBAN stored in canonical uppercase electronic form (without
+/// spaces).
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let account = Iban.parse "GB82 WEST 1234 5698 7654 32"
+/// ```
+opaque type Iban = Iban String
+
+instance Eq Iban =
+  let eq (Iban a) (Iban b) = a == b
+
+instance Ord Iban =
+  let compare (Iban a) (Iban b) = compare a b
+
+instance Hash Iban =
+  let hash (Iban a) = hash a
+
+instance Show Iban =
+  let show (Iban a) = "Iban(" ++ show a ++ ")"
+
+instance Display Iban =
+  let display (Iban a) = a
+
+expected_country_length : String -> Option Int
+let expected_country_length code =
+  List.find (fun (entry_code, _) -> entry_code == code) iban_country_lengths
+  |> Option.map (fun (_, expected_len) -> expected_len)
+
+has_valid_check_digits : String -> Bool
+let has_valid_check_digits check =
+  match
+    (
+      String.char_at 0 check |> Option.bind Ascii.digit_value,
+      String.char_at 1 check |> Option.bind Ascii.digit_value,
+    )
+  with
+  | (Some tens, Some ones) ->
+    let check_num = tens * decimal_base + ones
+    check_num >= min_check_digits && check_num <= max_check_digits
+  | _ -> false
+
+mod97_step : Int -> String -> Int
+let mod97_step rem ch =
+  match Ascii.digit_value ch with
+  | Some d -> (rem * decimal_base + d) % mod97_divisor
+  | None ->
+    match Ascii.code_point ch with
+    | Some cp -> (rem * two_digit_shift + (cp - ascii_upper_offset)) % mod97_divisor
+    | None -> rem
+
+has_valid_mod97 : String -> Bool
+let has_valid_mod97 upper =
+  let len = String.length upper
+  let rearranged =
+    String.slice iban_header_length len upper ++ String.slice 0 iban_header_length upper
+  let rem = List.fold_left mod97_step 0 (String.chars rearranged)
+  rem == mod97_valid_remainder
+
+is_valid_iban_upper : String -> Bool
+let is_valid_iban_upper upper =
+  let len = String.length upper
+  if len < iban_header_length then
+    false
+  else
+    let country = String.slice 0 iban_country_length upper
+    let check = String.slice iban_country_length iban_header_length upper
+    let length_matches =
+      match expected_country_length country with
+      | Some expected_len -> len == expected_len
+      | None -> false
+    length_matches && has_valid_check_digits check && has_valid_mod97 upper
+
+/// Parses and validates an IBAN string.
+///
+/// Accepts uppercase or lowercase input with optional ASCII spaces, strips
+/// spaces, rejects non-ASCII-alphanumeric characters, verifies the 2-letter
+/// country code against the supported ISO 13616 length table, requires check
+/// digits in `02`..`98`, and verifies the ISO 7064 Mod 97-10 checksum equals
+/// `1`.
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let ok = Iban.parse "de89 3704 0044 0532 0130 00"
+/// let bad = Iban.parse "DE00 3704 0044 0532 0130 00"
+/// ```
+parse : String -> Result ValidationError Iban
+let parse raw =
+  let compact = String.replace_all " " "" raw
+  let all_ascii_alnum = compact != "" && List.all Ascii.is_alnum (String.chars compact)
+  if not all_ascii_alnum then
+    Err (InvalidIban raw)
+  else
+    let upper = String.to_upper compact
+    if is_valid_iban_upper upper then Ok (Iban upper) else Err (InvalidIban raw)
+
+/// Returns the canonical uppercase electronic IBAN representation without
+/// spaces.
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let electronic = Result.map Iban.value (Iban.parse "DE89 3704 0044 0532 0130 00")
+/// ```
+value : Iban -> String
+let value (Iban raw) = raw
+
+format_iban_from : Int -> String -> String
+let rec format_iban_from offset raw =
+  let len = String.length raw
+  let next = offset + iban_group_size
+  if next >= len then
+    String.slice offset len raw
+  else
+    String.slice offset next raw ++ " " ++ format_iban_from next raw
+
+/// Returns the human-readable IBAN formatted in 4-character space-separated
+/// groups (for example `"DE89 3704 0044 0532 0130 00"`).
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let grouped = Result.map Iban.formatted (Iban.parse "DE89370400440532013000")
+/// ```
+formatted : Iban -> String
+let formatted (Iban raw) = format_iban_from 0 raw
+
+/// Returns the 2-letter uppercase ISO 3166-1 alpha-2 country code prefix.
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let country = Result.map Iban.country_code (Iban.parse "GB82WEST12345698765432")
+/// ```
+country_code : Iban -> String
+let country_code (Iban raw) = String.slice 0 iban_country_length raw
+
+/// Returns the 2-digit ISO 7064 check digits (`"02"`..`"98"`).
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let digits = Result.map Iban.check_digits (Iban.parse "GB82WEST12345698765432")
+/// ```
+check_digits : Iban -> String
+let check_digits (Iban raw) = String.slice iban_country_length iban_header_length raw
+
+/// Returns the Basic Bank Account Number (BBAN) following the 4-character
+/// country and check-digit header.
+///
+/// ```flick
+/// import Flint.Validate.Iban as Iban
+///
+/// let account = Result.map Iban.bban (Iban.parse "GB82WEST12345698765432")
+/// ```
+bban : Iban -> String
+let bban (Iban raw) = String.slice iban_header_length (String.length raw) raw
+
+/// Canonical JSON codec encoding an `Iban` in electronic form (`value`) and
+/// decoding JSON strings via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Iban as Iban
+///
+/// let encoded =
+///   Iban.parse "DE89 3704 0044 0532 0130 00" |> Result.map (Codec.encode_result Iban.json)
+/// ```
+json : PureCodec Json Iban
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok iban -> Ok iban
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json
