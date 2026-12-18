@@ -1,0 +1,474 @@
+module Flint.CalendarTest exposing (tests)
+
+import Codec
+import Flint.Calendar as Calendar
+import Gen
+import Json
+import Test
+
+expect_ok : Show e => String -> Result e a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok v -> check v
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+month_and_weekday_tests : List Test.Test
+let month_and_weekday_tests = [
+  Test.test "month_number, month_from_number, weekday_iso_number, and Display" (fun () ->
+    Test.all [
+      Test.equal 1 (Calendar.month_number Calendar.January),
+      Test.equal 2 (Calendar.month_number Calendar.February),
+      Test.equal 12 (Calendar.month_number Calendar.December),
+      Test.equal (Some Calendar.January) (Calendar.month_from_number 1),
+      Test.equal (Some Calendar.July) (Calendar.month_from_number 7),
+      Test.equal (Some Calendar.December) (Calendar.month_from_number 12),
+      Test.equal None (Calendar.month_from_number 0),
+      Test.equal None (Calendar.month_from_number 13),
+      Test.equal 1 (Calendar.weekday_iso_number Calendar.Monday),
+      Test.equal 4 (Calendar.weekday_iso_number Calendar.Thursday),
+      Test.equal 7 (Calendar.weekday_iso_number Calendar.Sunday),
+      Test.equal "March" (display Calendar.March),
+      Test.equal "November" (display Calendar.November),
+      Test.equal "Monday" (display Calendar.Monday),
+      Test.equal "Sunday" (display Calendar.Sunday),
+      Test.equal LT (compare Calendar.January Calendar.December),
+      Test.equal LT (compare Calendar.Monday Calendar.Sunday),
+    ]
+  ),
+  Test.test "leap years, days_in_month, and days_in_year handle century rules" (fun () ->
+    Test.all [
+      Test.equal false (Calendar.is_leap_year 1900),
+      Test.equal true (Calendar.is_leap_year 2000),
+      Test.equal true (Calendar.is_leap_year 2024),
+      Test.equal false (Calendar.is_leap_year 2025),
+      Test.equal false (Calendar.is_leap_year 2100),
+      Test.equal true (Calendar.is_leap_year 0),
+      Test.equal true (Calendar.is_leap_year (-4)),
+      Test.equal false (Calendar.is_leap_year (-100)),
+      Test.equal true (Calendar.is_leap_year (-400)),
+      Test.equal 28 (Calendar.days_in_month 1900 Calendar.February),
+      Test.equal 29 (Calendar.days_in_month 2000 Calendar.February),
+      Test.equal 29 (Calendar.days_in_month 2024 Calendar.February),
+      Test.equal 28 (Calendar.days_in_month 2100 Calendar.February),
+      Test.equal 30 (Calendar.days_in_month 2026 Calendar.April),
+      Test.equal 31 (Calendar.days_in_month 2026 Calendar.May),
+      Test.equal 365 (Calendar.days_in_year 1900),
+      Test.equal 366 (Calendar.days_in_year 2000),
+      Test.equal 366 (Calendar.days_in_year 2024),
+      Test.equal 365 (Calendar.days_in_year 2100),
+    ]
+  ),
+]
+
+check_iso_week : String -> Int -> Int -> Test.Assertion
+let check_iso_week iso expected_year expected_week =
+  expect_ok iso (Calendar.parse_iso_date iso) (fun d ->
+    Test.equal { year = expected_year; week = expected_week } (Calendar.iso_week d)
+  )
+
+check_quarter : Int -> Int -> Test.Assertion
+let check_quarter m expected =
+  expect_ok "q" (Calendar.date_ymd 2026 m 15) (fun d -> Test.equal expected (Calendar.quarter d))
+
+date_parsing_and_query_tests : List Test.Test
+let date_parsing_and_query_tests = [
+  Test.test "date, date_ymd, parse_iso_date construct and validate dates" (fun () ->
+    Test.all [
+      expect_ok "leap_day" (Calendar.date 2024 Calendar.February 29) (fun d ->
+        Test.all [
+          Test.equal 2024 (Calendar.year d),
+          Test.equal Calendar.February (Calendar.month d),
+          Test.equal 29 (Calendar.day d),
+          Test.equal "2024-02-29" (Calendar.to_iso_date d),
+          Test.equal "2024-02-29" (display d),
+          Test.equal "2024-02-29" (show d),
+          Test.equal Calendar.Thursday (Calendar.weekday d),
+          Test.equal 60 (Calendar.day_of_year d),
+          Test.equal 1 (Calendar.quarter d),
+        ]
+      ),
+      expect_ok "epoch" (Calendar.date_ymd 1970 1 1) (fun d ->
+        Test.all [
+          Test.equal 719163 (Calendar.to_ordinal d),
+          Test.equal d (Calendar.from_ordinal 719163),
+          Test.equal Calendar.Thursday (Calendar.weekday d),
+          Test.equal 1 (Calendar.day_of_year d),
+        ]
+      ),
+      expect_ok "ce_start" (Calendar.date_ymd 1 1 1) (fun d ->
+        Test.all [
+          Test.equal 1 (Calendar.to_ordinal d),
+          Test.equal "0001-01-01" (Calendar.to_iso_date d),
+          Test.equal Calendar.Monday (Calendar.weekday d),
+        ]
+      ),
+      expect_ok "year_zero" (Calendar.parse_iso_date "0000-12-31") (fun d ->
+        Test.all [
+          Test.equal 0 (Calendar.to_ordinal d),
+          Test.equal Calendar.Sunday (Calendar.weekday d),
+          Test.equal 366 (Calendar.day_of_year d),
+          Test.equal 4 (Calendar.quarter d),
+        ]
+      ),
+      expect_ok "bce_date" (Calendar.parse_iso_date "-0044-03-15") (fun d ->
+        Test.all [
+          Test.equal (-44) (Calendar.year d),
+          Test.equal "-0044-03-15" (Calendar.to_iso_date d),
+        ]
+      ),
+      expect_ok "expanded_year" (Calendar.parse_iso_date "+10000-01-01") (fun d ->
+        Test.all [
+          Test.equal 10000 (Calendar.year d),
+          Test.equal "+10000-01-01" (Calendar.to_iso_date d),
+        ]
+      ),
+      Test.equal (Err (Calendar.InvalidDate 1900 2 29)) (Calendar.date_ymd 1900 2 29),
+      Test.equal (Err (Calendar.InvalidDate 2100 2 29)) (Calendar.parse_iso_date "2100-02-29"),
+      Test.equal (Err (Calendar.InvalidDate 2026 4 31)) (Calendar.date 2026 Calendar.April 31),
+      Test.equal (Err (Calendar.InvalidDate 2026 13 1)) (Calendar.date_ymd 2026 13 1),
+      Test.equal (Err (Calendar.InvalidDate 2026 0 1)) (Calendar.date_ymd 2026 0 1),
+      Test.equal (Err (Calendar.InvalidDate 2026 1 0)) (Calendar.date_ymd 2026 1 0),
+      Test.equal (Err (Calendar.InvalidIsoDate "")) (Calendar.parse_iso_date ""),
+      Test.equal (Err (Calendar.InvalidIsoDate "2026-1-5")) (Calendar.parse_iso_date "2026-1-5"),
+      Test.equal
+        (Err (Calendar.InvalidIsoDate "2026/01/05"))
+        (Calendar.parse_iso_date "2026/01/05"),
+      Test.equal
+        (Err (Calendar.InvalidIsoDate " 2026-01-05 "))
+        (Calendar.parse_iso_date " 2026-01-05 "),
+      Test.equal
+        (Err (Calendar.InvalidIsoDate "-0000-01-01"))
+        (Calendar.parse_iso_date "-0000-01-01"),
+    ]
+  ),
+  Test.test "iso_week handles year-boundary weeks accurately" (fun () ->
+    Test.all [
+      check_iso_week "2019-12-29" 2019 52,
+      check_iso_week "2019-12-30" 2020 1,
+      check_iso_week "2019-12-31" 2020 1,
+      check_iso_week "2020-01-01" 2020 1,
+      check_iso_week "2020-12-31" 2020 53,
+      check_iso_week "2021-01-01" 2020 53,
+      check_iso_week "2021-01-03" 2020 53,
+      check_iso_week "2021-01-04" 2021 1,
+      check_iso_week "2015-12-31" 2015 53,
+      check_iso_week "2016-01-01" 2015 53,
+      check_iso_week "2016-01-04" 2016 1,
+      check_iso_week "2026-01-01" 2026 1,
+    ]
+  ),
+  Test.test "quarters cover all twelve months" (fun () ->
+    Test.all [
+      check_quarter 1 1,
+      check_quarter 3 1,
+      check_quarter 4 2,
+      check_quarter 6 2,
+      check_quarter 7 3,
+      check_quarter 9 3,
+      check_quarter 10 4,
+      check_quarter 12 4,
+    ]
+  ),
+]
+
+arithmetic_and_business_day_tests : List Test.Test
+let arithmetic_and_business_day_tests = [
+  Test.test "add_days, days_between, add_months, add_years clamp month-end cleanly" (fun () ->
+    match
+      (
+        Calendar.parse_iso_date "2026-01-31",
+        Calendar.parse_iso_date "2024-02-29",
+        Calendar.parse_iso_date "2026-03-31",
+      )
+    with
+    | (Ok jan31, Ok leap29, Ok mar31) ->
+      Test.all [
+        Test.equal (Calendar.parse_iso_date "2026-02-28") (Ok (Calendar.add_months 1 jan31)),
+        Test.equal (Calendar.parse_iso_date "2026-02-28") (Ok (Calendar.add_months (-1) mar31)),
+        Test.equal (Calendar.parse_iso_date "2025-12-31") (Ok (Calendar.add_months (-1) jan31)),
+        Test.equal
+          (Calendar.parse_iso_date "2024-02-29")
+          (Ok (Calendar.add_months 1 (Calendar.add_years (-2) jan31))),
+        Test.equal (Calendar.parse_iso_date "2025-02-28") (Ok (Calendar.add_years 1 leap29)),
+        Test.equal (Calendar.parse_iso_date "2028-02-29") (Ok (Calendar.add_years 4 leap29)),
+        Test.equal (Calendar.parse_iso_date "2023-02-28") (Ok (Calendar.add_years (-1) leap29)),
+        Test.equal 59 (Calendar.days_between jan31 mar31),
+        Test.equal (-59) (Calendar.days_between mar31 jan31),
+        Test.equal mar31 (Calendar.add_days 59 jan31),
+        Test.equal (Calendar.parse_iso_date "2024-02-01") (Ok (Calendar.start_of_month leap29)),
+        Test.equal leap29 (Calendar.end_of_month leap29),
+        Test.equal (Calendar.parse_iso_date "2024-02-26") (Ok (Calendar.start_of_week leap29)),
+        Test.equal (Calendar.parse_iso_date "2024-03-03") (Ok (Calendar.end_of_week leap29)),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+  Test.test "business days skip weekends and caller-supplied holidays" (fun () ->
+    match
+      (
+        Calendar.parse_iso_date "2025-12-31",
+        Calendar.parse_iso_date "2026-01-01",
+        Calendar.parse_iso_date "2026-01-02",
+        Calendar.parse_iso_date "2026-01-03",
+      )
+    with
+    | (Ok wed, Ok thu_nyd, Ok fri, Ok sat) ->
+      let is_holiday = eq _ thu_nyd
+      let sun = Calendar.add_days 1 sat
+      let mon = Calendar.add_days 2 sat
+      Test.all [
+        Test.equal true (Calendar.is_weekday fri),
+        Test.equal false (Calendar.is_weekend fri),
+        Test.equal false (Calendar.is_weekday sat),
+        Test.equal true (Calendar.is_weekend sat),
+        Test.equal true (Calendar.is_weekend sun),
+        Test.equal false (Calendar.is_business_day is_holiday thu_nyd),
+        Test.equal false (Calendar.is_business_day is_holiday sat),
+        Test.equal true (Calendar.is_business_day is_holiday fri),
+        Test.equal mon (Calendar.add_business_days 1 fri),
+        Test.equal mon (Calendar.add_business_days 1 sat),
+        Test.equal mon (Calendar.add_business_days 1 sun),
+        Test.equal fri (Calendar.add_business_days (-1) mon),
+        Test.equal fri (Calendar.add_business_days (-1) sat),
+        Test.equal fri (Calendar.add_business_days (-1) sun),
+        Test.equal fri (Calendar.add_business_days_with is_holiday 1 wed),
+        Test.equal mon (Calendar.add_business_days_with is_holiday 2 wed),
+        Test.equal wed (Calendar.add_business_days_with is_holiday (-2) mon),
+        Test.equal 1 (Calendar.business_days_between fri mon),
+        Test.equal (-1) (Calendar.business_days_between mon fri),
+        Test.equal 2 (Calendar.business_days_between_with is_holiday wed mon),
+        Test.equal (-2) (Calendar.business_days_between_with is_holiday mon wed),
+        Test.equal 3 (Calendar.business_days_between wed mon),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+  Test.test "age_on handles exact birthdays, leap-day births, and pre-birth targets" (fun () ->
+    match
+      (
+        Calendar.parse_iso_date "2000-06-15",
+        Calendar.parse_iso_date "2026-06-14",
+        Calendar.parse_iso_date "2026-06-15",
+        Calendar.parse_iso_date "2000-02-29",
+      )
+    with
+    | (Ok birth, Ok day_before, Ok on_bday, Ok leap_birth) ->
+      let feb28 = Calendar.from_ordinal (Calendar.to_ordinal (Calendar.add_years 25 leap_birth))
+      let mar01 = Calendar.add_days 1 feb28
+      Test.all [
+        Test.equal 25 (Calendar.age_on birth day_before),
+        Test.equal 26 (Calendar.age_on birth on_bday),
+        Test.equal 0 (Calendar.age_on on_bday birth),
+        Test.equal 24 (Calendar.age_on leap_birth feb28),
+        Test.equal 25 (Calendar.age_on leap_birth mar01),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+]
+
+time_and_range_tests : List Test.Test
+let time_and_range_tests = [
+  Test.test "CivilTime constructors, parsers, formatters, and add_seconds wrap" (fun () ->
+    Test.all [
+      expect_ok "hm" (Calendar.parse_iso_time "09:30") (fun t ->
+        Test.all [
+          Test.equal 9 (Calendar.hour t),
+          Test.equal 30 (Calendar.minute t),
+          Test.equal 0 (Calendar.second t),
+          Test.equal 0 (Calendar.millisecond t),
+          Test.equal "09:30:00" (Calendar.to_iso_time t),
+          Test.equal "09:30:00" (display t),
+          Test.equal 34200 (Calendar.to_total_seconds t),
+          Test.equal 34200000 (Calendar.to_total_millis t),
+        ]
+      ),
+      expect_ok "hms_ms" (Calendar.parse_iso_time "23:59:50.250") (fun t ->
+        let wrapped_fwd = Calendar.add_seconds 20 t
+        let wrapped_bwd = Calendar.add_seconds (-20) wrapped_fwd
+        Test.all [
+          Test.equal "23:59:50.250" (Calendar.to_iso_time t),
+          Test.equal "00:00:10.250" (Calendar.to_iso_time wrapped_fwd),
+          Test.equal t wrapped_bwd,
+          Test.equal t (Calendar.add_seconds 86400 t),
+          Test.equal t (Calendar.add_seconds (-86400) t),
+        ]
+      ),
+      expect_ok "frac_1" (Calendar.parse_iso_time "12:00:00.5") (fun t ->
+        Test.equal 500 (Calendar.millisecond t)
+      ),
+      expect_ok "frac_2" (Calendar.parse_iso_time "12:00:00.05") (fun t ->
+        Test.equal 50 (Calendar.millisecond t)
+      ),
+      Test.equal (Err (Calendar.InvalidTime 24 0 0 0)) (Calendar.time 24 0 0),
+      Test.equal (Err (Calendar.InvalidTime 12 60 0 0)) (Calendar.time 12 60 0),
+      Test.equal (Err (Calendar.InvalidTime 12 0 60 0)) (Calendar.time 12 0 60),
+      Test.equal (Err (Calendar.InvalidTime 12 0 0 1000)) (Calendar.time_ms 12 0 0 1000),
+      Test.equal (Err (Calendar.InvalidTime 25 0 0 0)) (Calendar.parse_iso_time "25:00:00"),
+      Test.equal (Err (Calendar.InvalidIsoTime "9:30")) (Calendar.parse_iso_time "9:30"),
+      Test.equal (Err (Calendar.InvalidIsoTime "12:00:00.")) (Calendar.parse_iso_time "12:00:00."),
+      Test.equal
+        (Err (Calendar.InvalidIsoTime "12:00:00.1234"))
+        (Calendar.parse_iso_time "12:00:00.1234"),
+    ]
+  ),
+  Test.test "DateRange construction, contains, overlaps, days, and expansion" (fun () ->
+    match
+      (
+        Calendar.parse_iso_range "2026-01-01/2026-01-05",
+        Calendar.parse_iso_range "2026-01-05/2026-01-10",
+        Calendar.parse_iso_range "2026-01-06/2026-01-10",
+        Calendar.parse_iso_date "2026-01-03",
+      )
+    with
+    | (Ok r1, Ok r2, Ok r3, Ok mid) ->
+      let s1 = Calendar.range_start r1
+      let e1 = Calendar.range_end r1
+      Test.all [
+        Test.equal "2026-01-01/2026-01-05" (display r1),
+        Test.equal 5 (Calendar.range_days r1),
+        Test.equal 5 (List.length (Calendar.range_to_list r1)),
+        Test.equal (Some s1) (List.head (Calendar.range_to_list r1)),
+        Test.equal (Some e1) (List.last (Calendar.range_to_list r1)),
+        Test.equal true (Calendar.range_contains s1 r1),
+        Test.equal true (Calendar.range_contains mid r1),
+        Test.equal true (Calendar.range_contains e1 r1),
+        Test.equal false (Calendar.range_contains mid r2),
+        Test.equal true (Calendar.range_overlaps r1 r2),
+        Test.equal true (Calendar.range_overlaps r2 r1),
+        Test.equal false (Calendar.range_overlaps r1 r3),
+        Test.equal false (Calendar.range_overlaps r3 r1),
+        Test.equal (Err (Calendar.InvalidRange e1 s1)) (Calendar.range e1 s1),
+        Test.equal
+          (Err (Calendar.InvalidIsoRange "2026-01-01"))
+          (Calendar.parse_iso_range "2026-01-01"),
+        Test.equal
+          (Err (Calendar.InvalidIsoRange "bad/2026-01-05"))
+          (Calendar.parse_iso_range "bad/2026-01-05"),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+  Test.test "JSON codecs round-trip CivilDate, CivilTime, and DateRange" (fun () ->
+    match
+      (
+        Calendar.parse_iso_date "2026-07-04",
+        Calendar.parse_iso_time "14:30:05.125",
+        Calendar.parse_iso_range "2026-07-01/2026-07-07",
+      )
+    with
+    | (Ok d, Ok t, Ok r) ->
+      Test.all [
+        Test.equal (Ok d) (roundtrip_json Calendar.date_json d),
+        Test.equal (Ok t) (roundtrip_json Calendar.time_json t),
+        Test.equal (Ok r) (roundtrip_json Calendar.range_json r),
+        Test.is_true "bad date json" (Result.is_err (decode_json_str Calendar.date_json "\"bad\"")),
+        Test.is_true "int date json" (Result.is_err (decode_json_str Calendar.date_json "123")),
+        Test.is_true
+          "bad time json"
+          (Result.is_err (decode_json_str Calendar.time_json "\"99:00\"")),
+        Test.is_true
+          "inverted range json"
+          (Result.is_err (decode_json_str Calendar.range_json "\"2026-07-10/2026-07-01\"")),
+      ]
+    | _ -> Test.is_true "setup failed" false
+  ),
+]
+
+gen_ordinal : Gen.Gen Int
+let gen_ordinal = Gen.int (-500000) 2000000
+
+gen_iso_ordinal : Gen.Gen Int
+let gen_iso_ordinal = Gen.int 1 3652059
+
+gen_time_parts : Gen.Gen ((Int, Int), (Int, Int))
+let gen_time_parts =
+  Gen.pair (Gen.pair (Gen.int 0 23) (Gen.int 0 59)) (Gen.pair (Gen.int 0 59) (Gen.int 0 999))
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property "to_ordinal and from_ordinal form a bijection" gen_ordinal (fun ord ->
+    let d = Calendar.from_ordinal ord
+    Test.all [
+      Test.equal ord (Calendar.to_ordinal d),
+      Test.equal (Ok d) (Calendar.date (Calendar.year d) (Calendar.month d) (Calendar.day d)),
+      Test.equal (Ok d) (Calendar.parse_iso_date (Calendar.to_iso_date d)),
+    ]
+  ),
+  Test.property
+    "add_days is invertible and consistent with days_between"
+    (Gen.pair gen_iso_ordinal (Gen.int (-5000) 5000))
+    (fun (ord, delta) ->
+      let d = Calendar.from_ordinal ord
+      let shifted = Calendar.add_days delta d
+      Test.all [
+        Test.equal d (Calendar.add_days (-delta) shifted),
+        Test.equal delta (Calendar.days_between d shifted),
+        Test.equal (-delta) (Calendar.days_between shifted d),
+        Test.equal (Ok d) (roundtrip_json Calendar.date_json d),
+      ]
+    ),
+  Test.property
+    "CivilTime ISO, JSON, and add_seconds round-trip cleanly"
+    (Gen.pair gen_time_parts (Gen.int (-200000) 200000))
+    (fun (((h, m), (s, ms)), delta) ->
+      expect_ok "time_ms" (Calendar.time_ms h m s ms) (fun t ->
+        let shifted = Calendar.add_seconds delta t
+        Test.all [
+          Test.equal (Ok t) (Calendar.parse_iso_time (Calendar.to_iso_time t)),
+          Test.equal (Ok t) (roundtrip_json Calendar.time_json t),
+          Test.equal t (Calendar.add_seconds (-delta) shifted),
+          Test.equal ms (Calendar.millisecond shifted),
+        ]
+      )
+    ),
+  Test.property
+    "fast business day arithmetic agrees with holiday-aware helpers"
+    (Gen.pair (Gen.int 700000 760000) (Gen.int (-30) 30))
+    (fun (ord, n) ->
+      let d = Calendar.from_ordinal ord
+      let no_holidays = fun _ -> false
+      let target = Calendar.add_days n d
+      Test.all [
+        Test.equal
+          (Calendar.add_business_days_with no_holidays n d)
+          (Calendar.add_business_days n d),
+        Test.equal
+          (Calendar.business_days_between_with no_holidays d target)
+          (Calendar.business_days_between d target),
+        Test.equal
+          (-(Calendar.business_days_between target d))
+          (Calendar.business_days_between d target),
+      ]
+    ),
+  Test.property
+    "DateRange ISO, JSON, range_days, and range_to_list invariants hold"
+    (Gen.pair (Gen.int 700000 760000) (Gen.int 0 60))
+    (fun (ord, span) ->
+      let s = Calendar.from_ordinal ord
+      let e = Calendar.add_days span s
+      expect_ok "range" (Calendar.range s e) (fun r ->
+        let items = Calendar.range_to_list r
+        Test.all [
+          Test.equal (span + 1) (Calendar.range_days r),
+          Test.equal (Calendar.range_days r) (List.length items),
+          Test.is_true "all listed dates contained" (List.all (Calendar.range_contains _ r) items),
+          Test.equal (Ok r) (Calendar.parse_iso_range (Calendar.to_iso_range r)),
+          Test.equal (Ok r) (roundtrip_json Calendar.range_json r),
+        ]
+      )
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "months, weekdays, and leap years" month_and_weekday_tests,
+  Test.group "date parsing and queries" date_parsing_and_query_tests,
+  Test.group "arithmetic, business days, and age" arithmetic_and_business_day_tests,
+  Test.group "civil time, ranges, and json" time_and_range_tests,
+  Test.group "properties" property_tests,
+]
