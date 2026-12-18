@@ -25,15 +25,77 @@ sum_money : Money.Currency -> List Money.Money -> Result Money.MoneyError Money.
 let sum_money cur items =
   List.fold_left (fun acc item -> Result.bind (Money.add _ item) acc) (Ok (Money.zero cur)) items
 
-bd_of_str : String -> BigDecimal.BigDecimal
-let bd_of_str raw =
-  match BigDecimal.from_string raw with
-  | Ok bd -> bd
-  | Err _ -> BigDecimal.from_integer 0n
+bd_int : Int -> BigDecimal.BigDecimal
+let bd_int n = BigDecimal.from_integer (into n)
+
+expect_bd : String -> (BigDecimal.BigDecimal -> Test.Assertion) -> Test.Assertion
+let expect_bd raw check = expect_ok ("decimal " ++ raw) (BigDecimal.from_string raw) check
+
+expect_invalid_rate : Show a => String -> Result Money.MoneyError a -> Test.Assertion
+let expect_invalid_rate label res =
+  match res with
+  | Err (Money.InvalidRate _) -> Test.is_true label true
+  | other -> Test.is_true (label ++ ": expected Err InvalidRate, got " ++ show other) false
+
+expect_invalid_amount : Show a => String -> Result Money.MoneyError a -> Test.Assertion
+let expect_invalid_amount label res =
+  match res with
+  | Err (Money.InvalidAmount _) -> Test.is_true label true
+  | other -> Test.is_true (label ++ ": expected Err InvalidAmount, got " ++ show other) false
+
+expect_invalid_allocation : Show a => String -> Result Money.MoneyError a -> Test.Assertion
+let expect_invalid_allocation label res =
+  match res with
+  | Err (Money.InvalidAllocation _) -> Test.is_true label true
+  | other -> Test.is_true (label ++ ": expected Err InvalidAllocation, got " ++ show other) false
+
+check_iso_currency : String -> Int -> Test.Assertion
+let check_iso_currency code expected_mu =
+  expect_ok code (Money.currency code) (fun c ->
+    Test.all [
+      Test.equal code (Money.currency_code c),
+      Test.equal expected_mu (Money.minor_units c),
+      Test.equal code (display c),
+      Test.equal code (show c),
+    ]
+  )
+
+is_whole_minor : Money.Currency -> Money.Money -> Bool
+let is_whole_minor cur m =
+  let scale_f = Int.to_float (Money.minor_units cur)
+  Result.is_ok (BigDecimal.round scale_f BigDecimal.Exact (Money.amount m))
+
+spread_within_one_minor : Money.Currency -> List Money.Money -> Bool
+let spread_within_one_minor cur shares =
+  match shares with
+  | [] -> true
+  | [first, ...rest] ->
+    let first_amt = Money.amount first
+    let min_amt = List.fold_left (fun acc s -> BigDecimal.min (Money.amount s) acc) first_amt rest
+    let max_amt = List.fold_left (fun acc s -> BigDecimal.max (Money.amount s) acc) first_amt rest
+    let spread = BigDecimal.subtract max_amt min_amt
+    let one_minor = Money.amount (Money.from_minor cur 1)
+    BigDecimal.compare_decimal spread one_minor != GT
+
+within_weighted_quota : Money.Currency -> Money.Money -> Int -> Int -> Money.Money -> Bool
+let within_weighted_quota cur total weight_sum w share =
+  let w_bd = bd_int w
+  let sum_bd = bd_int weight_sum
+  let step_bd = Money.amount (Money.from_minor cur 1)
+  match
+    (
+      BigDecimal.multiply (Money.amount share) sum_bd,
+      BigDecimal.multiply (Money.amount total) w_bd,
+      BigDecimal.multiply step_bd sum_bd,
+    )
+  with
+  | (Ok lhs, Ok rhs, Ok bound) ->
+    BigDecimal.compare_decimal (BigDecimal.abs (BigDecimal.subtract lhs rhs)) bound == LT
+  | _ -> false
 
 currency_tests : List Test.Test
 let currency_tests = [
-  Test.test "currency recognizes standard 0, 2, and 3 minor unit ISO-4217 codes" (fun () ->
+  Test.test "currency recognizes active ISO-4217 codes and minor unit precisions" (fun () ->
     Test.all [
       Test.equal "USD" (Money.currency_code Money.usd),
       Test.equal 2 (Money.minor_units Money.usd),
@@ -45,35 +107,73 @@ let currency_tests = [
       Test.equal 2 (Money.minor_units Money.cad),
       Test.equal 2 (Money.minor_units Money.aud),
       Test.equal 2 (Money.minor_units Money.cny),
-      expect_ok "krw" (Money.currency "KRW") (fun c -> Test.equal 0 (Money.minor_units c)),
-      expect_ok "vnd" (Money.currency "VND") (fun c -> Test.equal 0 (Money.minor_units c)),
-      expect_ok "kwd" (Money.currency "KWD") (fun c ->
-        Test.all [
-          Test.equal "KWD" (Money.currency_code c),
-          Test.equal 3 (Money.minor_units c),
-          Test.equal "KWD" (display c),
-          Test.equal "KWD" (show c),
-        ]
-      ),
-      expect_ok "bhd" (Money.currency "BHD") (fun c -> Test.equal 3 (Money.minor_units c)),
-      expect_ok "usd4" (Money.currency_with_minor_units "USD" 4) (fun c ->
-        Test.all [
-          Test.equal 4 (Money.minor_units c),
-          Test.is_true "different minor units are distinct" (not (eq Money.usd c)),
-          Test.equal LT (compare Money.usd c),
-          Test.equal "USD(4)" (show c),
-        ]
-      ),
-      Test.equal (Err (Money.InvalidCurrency "")) (Money.currency ""),
-      Test.equal (Err (Money.InvalidCurrency "usd")) (Money.currency "usd"),
-      Test.equal (Err (Money.InvalidCurrency "US")) (Money.currency "US"),
-      Test.equal (Err (Money.InvalidCurrency "USDD")) (Money.currency "USDD"),
-      Test.equal (Err (Money.InvalidCurrency "US1")) (Money.currency "US1"),
-      Test.equal (Err (Money.InvalidCurrency " USD ")) (Money.currency " USD "),
-      Test.equal (Err (Money.InvalidMinorUnits (-1))) (Money.currency_with_minor_units "USD" (-1)),
-      Test.equal (Err (Money.InvalidMinorUnits 9)) (Money.currency_with_minor_units "USD" 9),
+      check_iso_currency "BIF" 0,
+      check_iso_currency "CLP" 0,
+      check_iso_currency "DJF" 0,
+      check_iso_currency "GNF" 0,
+      check_iso_currency "ISK" 0,
+      check_iso_currency "KMF" 0,
+      check_iso_currency "KRW" 0,
+      check_iso_currency "PYG" 0,
+      check_iso_currency "RWF" 0,
+      check_iso_currency "UGX" 0,
+      check_iso_currency "VND" 0,
+      check_iso_currency "VUV" 0,
+      check_iso_currency "XAF" 0,
+      check_iso_currency "XOF" 0,
+      check_iso_currency "XPF" 0,
+      check_iso_currency "XAU" 0,
+      check_iso_currency "XDR" 0,
+      check_iso_currency "XTS" 0,
+      check_iso_currency "XXX" 0,
+      check_iso_currency "BHD" 3,
+      check_iso_currency "IQD" 3,
+      check_iso_currency "JOD" 3,
+      check_iso_currency "KWD" 3,
+      check_iso_currency "LYD" 3,
+      check_iso_currency "OMR" 3,
+      check_iso_currency "TND" 3,
+      check_iso_currency "CLF" 4,
+      check_iso_currency "INR" 2,
+      check_iso_currency "BRL" 2,
+      check_iso_currency "SGD" 2,
+      check_iso_currency "UAH" 2,
+      check_iso_currency "AED" 2,
     ]
   ),
+  Test.test
+    "currency rejects non-ISO codes while currency_with_minor_units allows custom codes"
+    (fun () ->
+      Test.all [
+        expect_ok "usd4" (Money.currency_with_minor_units "USD" 4) (fun c ->
+          Test.all [
+            Test.equal 4 (Money.minor_units c),
+            Test.is_true "different minor units are distinct" (not (eq Money.usd c)),
+            Test.equal LT (compare Money.usd c),
+            Test.equal "USD(4)" (show c),
+          ]
+        ),
+        expect_ok "btc8" (Money.currency_with_minor_units "BTC" 8) (fun c ->
+          Test.all [
+            Test.equal "BTC" (Money.currency_code c),
+            Test.equal 8 (Money.minor_units c),
+            Test.equal "BTC(8)" (show c),
+          ]
+        ),
+        Test.equal (Err (Money.InvalidCurrency "ZZZ")) (Money.currency "ZZZ"),
+        Test.equal (Err (Money.InvalidCurrency "FOO")) (Money.currency "FOO"),
+        Test.equal (Err (Money.InvalidCurrency "")) (Money.currency ""),
+        Test.equal (Err (Money.InvalidCurrency "usd")) (Money.currency "usd"),
+        Test.equal (Err (Money.InvalidCurrency "US")) (Money.currency "US"),
+        Test.equal (Err (Money.InvalidCurrency "USDD")) (Money.currency "USDD"),
+        Test.equal (Err (Money.InvalidCurrency "US1")) (Money.currency "US1"),
+        Test.equal (Err (Money.InvalidCurrency " USD ")) (Money.currency " USD "),
+        Test.equal
+          (Err (Money.InvalidMinorUnits (-1)))
+          (Money.currency_with_minor_units "USD" (-1)),
+        Test.equal (Err (Money.InvalidMinorUnits 9)) (Money.currency_with_minor_units "USD" 9),
+      ]
+    ),
 ]
 
 construction_and_rounding_tests : List Test.Test
@@ -105,6 +205,12 @@ let construction_and_rounding_tests = [
           Test.all [
             Test.equal usd_12_50 parsed,
             Test.equal (hash usd_12_50) (hash parsed),
+          ]
+        ),
+        expect_ok "zero_scale_hash" (Money.parse Money.usd "0") (fun z0 ->
+          Test.all [
+            Test.equal (Money.zero Money.usd) z0,
+            Test.equal (hash (Money.zero Money.usd)) (hash z0),
           ]
         ),
         expect_ok "subcent" (Money.parse Money.usd "0.0025") (fun m ->
@@ -149,24 +255,26 @@ let arithmetic_and_allocation_tests = [
       Test.equal
         (Err (Money.CurrencyMismatch Money.usd Money.eur))
         (Money.compare_money ten_usd ten_eur),
-      Test.equal
-        (Money.from_decimal Money.usd (bd_of_str "15"))
-        (Money.multiply (bd_of_str "1.5") ten_usd),
-      Test.equal
-        (Money.from_minor Money.usd 333)
-        (Money.multiply_rounded BigDecimal.HalfEven (bd_of_str "0.3333") ten_usd),
+      expect_bd "1.5" (fun factor_1_5 ->
+        Test.equal (Money.from_decimal Money.usd (bd_int 15)) (Money.multiply factor_1_5 ten_usd)
+      ),
+      expect_bd "0.3333" (fun factor_third ->
+        Test.equal
+          (Money.from_minor Money.usd 333)
+          (Money.multiply_rounded BigDecimal.HalfEven factor_third ten_usd)
+      ),
       Test.equal
         (Ok (Money.from_minor Money.usd 333))
-        (Money.divide_with BigDecimal.HalfEven (bd_of_str "3") ten_usd),
+        (Money.divide_with BigDecimal.HalfEven (bd_int 3) ten_usd),
       Test.equal
         (Ok (Money.from_minor Money.usd 250))
-        (Money.divide_with BigDecimal.Exact (bd_of_str "4") ten_usd),
-      Test.is_true
+        (Money.divide_with BigDecimal.Exact (bd_int 4) ten_usd),
+      expect_invalid_amount
         "Exact rejects non-terminating division"
-        (Result.is_err (Money.divide_with BigDecimal.Exact (bd_of_str "3") ten_usd)),
+        (Money.divide_with BigDecimal.Exact (bd_int 3) ten_usd),
       Test.equal
         (Err Money.DivisionByZero)
-        (Money.divide_with BigDecimal.HalfEven (bd_of_str "0") ten_usd),
+        (Money.divide_with BigDecimal.HalfEven (bd_int 0) ten_usd),
     ]
   ),
   Test.test "split and allocate distribute pennies exactly with zero drift" (fun () ->
@@ -204,6 +312,11 @@ let arithmetic_and_allocation_tests = [
           ])
           (Money.split 3 (Money.from_minor kwd 1000))
       ),
+      expect_ok "subcent_split" (Money.parse Money.usd "10.015") (fun subcent ->
+        Test.equal
+          (Ok [Money.from_minor Money.usd 501, Money.from_minor Money.usd 501])
+          (Money.split 2 subcent)
+      ),
       expect_ok "huge_split" (Money.parse Money.usd "100000000000000000000.01") (fun huge ->
         expect_ok "huge_parts" (Money.split 3 huge) (fun parts ->
           Test.equal (Ok huge) (sum_money Money.usd parts)
@@ -236,11 +349,11 @@ let arithmetic_and_allocation_tests = [
           Money.from_minor Money.usd (-3),
         ])
         (Money.allocate [3, 7] (Money.from_minor Money.usd (-5))),
-      Test.is_true "split 0 fails" (Result.is_err (Money.split 0 ten)),
-      Test.is_true "split -2 fails" (Result.is_err (Money.split (-2) ten)),
-      Test.is_true "allocate [] fails" (Result.is_err (Money.allocate [] ten)),
-      Test.is_true "allocate [0, 0] fails" (Result.is_err (Money.allocate [0, 0] ten)),
-      Test.is_true "allocate negative weight fails" (Result.is_err (Money.allocate [1, -1] ten)),
+      expect_invalid_allocation "split 0 fails" (Money.split 0 ten),
+      expect_invalid_allocation "split -2 fails" (Money.split (-2) ten),
+      expect_invalid_allocation "allocate [] fails" (Money.allocate [] ten),
+      expect_invalid_allocation "allocate [0, 0] fails" (Money.allocate [0, 0] ten),
+      expect_invalid_allocation "allocate negative weight fails" (Money.allocate [1, -1] ten),
     ]
   ),
 ]
@@ -249,39 +362,45 @@ financial_and_codec_tests : List Test.Test
 let financial_and_codec_tests = [
   Test.test "percent_of, apply_discount, add_tax, and gross_margin compute accurately" (fun () ->
     let two_hundred = Money.from_minor Money.usd 20000
+    let four_cents = Money.from_minor Money.usd 4
     let five_cents = Money.from_minor Money.usd 5
     let hundred = Money.from_minor Money.usd 10000
     let sixty = Money.from_minor Money.usd 6000
     let three_hundred = Money.from_minor Money.usd 30000
     Test.all [
-      Test.equal (Money.from_minor Money.usd 3000) (Money.percent_of (bd_of_str "15") two_hundred),
-      Test.equal (Money.from_minor Money.usd 2) (Money.percent_of (bd_of_str "50") five_cents),
+      Test.equal (Money.from_minor Money.usd 3000) (Money.percent_of (bd_int 15) two_hundred),
+      Test.equal (Money.from_minor Money.usd 2) (Money.percent_of (bd_int 50) five_cents),
       Test.equal
         (Money.from_minor Money.usd 3)
-        (Money.percent_of_with BigDecimal.HalfAwayFromZero (bd_of_str "50") five_cents),
+        (Money.percent_of_with BigDecimal.HalfAwayFromZero (bd_int 50) five_cents),
       Test.equal
-        (Ok (Money.from_minor Money.usd 8500))
-        (Money.apply_discount (bd_of_str "15") hundred),
-      Test.equal (Ok hundred) (Money.apply_discount (bd_of_str "0") hundred),
-      Test.equal (Ok (Money.zero Money.usd)) (Money.apply_discount (bd_of_str "100") hundred),
-      Test.is_true
-        "discount < 0 fails"
-        (Result.is_err (Money.apply_discount (bd_of_str "-1") hundred)),
-      Test.is_true
-        "discount > 100 fails"
-        (Result.is_err (Money.apply_discount (bd_of_str "101") hundred)),
-      Test.equal (Ok (Money.from_minor Money.usd 10825)) (Money.add_tax (bd_of_str "8.25") hundred),
-      Test.equal (Ok hundred) (Money.add_tax (bd_of_str "0") hundred),
-      Test.is_true "tax < 0 fails" (Result.is_err (Money.add_tax (bd_of_str "-5") hundred)),
-      Test.equal (Ok (bd_of_str "40")) (Money.gross_margin hundred sixty),
-      Test.equal (Ok (bd_of_str "33.3333")) (Money.gross_margin three_hundred two_hundred),
+        (Money.from_minor Money.usd 2)
+        (Money.percent_of_with BigDecimal.Exact (bd_int 50) four_cents),
+      expect_ok
+        "exact_pct_unrounded"
+        (Money.parse Money.usd "0.025")
+        (Test.equal _ (Money.percent_of_with BigDecimal.Exact (bd_int 50) five_cents)),
+      Test.equal (Ok (Money.from_minor Money.usd 8500)) (Money.apply_discount (bd_int 15) hundred),
+      Test.equal (Ok hundred) (Money.apply_discount (bd_int 0) hundred),
+      Test.equal (Ok (Money.zero Money.usd)) (Money.apply_discount (bd_int 100) hundred),
+      expect_invalid_rate "discount < 0 fails" (Money.apply_discount (bd_int (-1)) hundred),
+      expect_invalid_rate "discount > 100 fails" (Money.apply_discount (bd_int 101) hundred),
+      expect_bd "8.25" (fun tax_rate ->
+        Test.equal (Ok (Money.from_minor Money.usd 10825)) (Money.add_tax tax_rate hundred)
+      ),
+      Test.equal (Ok hundred) (Money.add_tax (bd_int 0) hundred),
+      expect_invalid_rate "tax < 0 fails" (Money.add_tax (bd_int (-5)) hundred),
+      Test.equal (Ok (bd_int 40)) (Money.gross_margin hundred sixty),
+      expect_bd "33.3333" (fun expected_margin ->
+        Test.equal (Ok expected_margin) (Money.gross_margin three_hundred two_hundred)
+      ),
       Test.equal
         (Err (Money.CurrencyMismatch Money.usd Money.eur))
         (Money.gross_margin hundred (Money.from_minor Money.eur 6000)),
       Test.equal (Err Money.DivisionByZero) (Money.gross_margin (Money.zero Money.usd) sixty),
-      Test.is_true
+      expect_invalid_amount
         "negative revenue fails"
-        (Result.is_err (Money.gross_margin (Money.from_minor Money.usd (-100)) sixty)),
+        (Money.gross_margin (Money.from_minor Money.usd (-100)) sixty),
     ]
   ),
   Test.test "compound_interest and loan_monthly_payment handle 0% and standard rates" (fun () ->
@@ -290,19 +409,21 @@ let financial_and_codec_tests = [
     let loan_200k = Money.from_minor Money.usd 20000000
     let loan_10k = Money.from_minor Money.usd 1000000
     Test.all [
-      Test.equal (Ok principal_1k) (Money.compound_interest (bd_of_str "5") 0 principal_1k),
+      Test.equal (Ok principal_1k) (Money.compound_interest (bd_int 5) 0 principal_1k),
       Test.equal
         (Ok (Money.from_minor Money.usd 162889))
-        (Money.compound_interest (bd_of_str "5") 10 principal_1k),
-      Test.equal
-        (Ok (Money.from_minor Money.usd 602258))
-        (Money.compound_interest (bd_of_str "0.5") 360 principal_1k),
+        (Money.compound_interest (bd_int 5) 10 principal_1k),
+      expect_bd "0.5" (fun rate_half ->
+        Test.equal
+          (Ok (Money.from_minor Money.usd 602258))
+          (Money.compound_interest rate_half 360 principal_1k)
+      ),
       Test.equal
         (Err (Money.InvalidPeriod (-1)))
-        (Money.compound_interest (bd_of_str "5") (-1) principal_1k),
-      Test.is_true
+        (Money.compound_interest (bd_int 5) (-1) principal_1k),
+      expect_invalid_rate
         "negative interest rate fails"
-        (Result.is_err (Money.compound_interest (bd_of_str "-1") 5 principal_1k)),
+        (Money.compound_interest (bd_int (-1)) 5 principal_1k),
       Test.equal
         (Ok (Money.from_minor Money.usd 10000))
         (Money.loan_monthly_payment 0.0 12 loan_1200),
@@ -319,15 +440,16 @@ let financial_and_codec_tests = [
         (Ok (Money.zero Money.usd))
         (Money.loan_monthly_payment 6.0 12 (Money.zero Money.usd)),
       Test.equal (Err (Money.InvalidPeriod 0)) (Money.loan_monthly_payment 6.0 0 loan_10k),
-      Test.is_true
+      expect_invalid_rate
         "negative loan rate fails"
-        (Result.is_err (Money.loan_monthly_payment (-1.0) 12 loan_10k)),
-      Test.is_true
-        "NaN loan rate fails"
-        (Result.is_err (Money.loan_monthly_payment Float.nan 12 loan_10k)),
-      Test.is_true
+        (Money.loan_monthly_payment (-1.0) 12 loan_10k),
+      expect_invalid_rate "NaN loan rate fails" (Money.loan_monthly_payment Float.nan 12 loan_10k),
+      expect_invalid_rate
+        "infinite loan rate fails"
+        (Money.loan_monthly_payment Float.infinity 12 loan_10k),
+      expect_invalid_amount
         "negative principal fails"
-        (Result.is_err (Money.loan_monthly_payment 6.0 12 (Money.from_minor Money.usd (-100)))),
+        (Money.loan_monthly_payment 6.0 12 (Money.from_minor Money.usd (-100))),
     ]
   ),
   Test.test "currency_json and json codecs round-trip canonical strings" (fun () ->
@@ -343,8 +465,14 @@ let financial_and_codec_tests = [
       Test.equal (Ok usd_amt) (roundtrip_json Money.json usd_amt),
       Test.equal (Ok jpy_amt) (roundtrip_json Money.json jpy_amt),
       Test.is_true
-        "rejects invalid currency"
+        "rejects lowercase currency"
         (Result.is_err (decode_json_str Money.currency_json "\"usd\"")),
+      Test.is_true
+        "rejects unknown ISO currency"
+        (Result.is_err (decode_json_str Money.currency_json "\"ZZZ\"")),
+      Test.is_true
+        "rejects unknown ISO currency in money json"
+        (Result.is_err (decode_json_str Money.json "\"10.00 ZZZ\"")),
       Test.is_true
         "rejects malformed money"
         (Result.is_err (decode_json_str Money.json "\"12.50\"")),
@@ -373,7 +501,7 @@ let gen_weights =
 property_tests : List Test.Test
 let property_tests = [
   Test.property
-    "split obeys penny-exact conservation law across currencies and signs"
+    "split obeys penny-exact conservation and fairness across currencies and signs"
     (Gen.pair (Gen.pair gen_currency gen_minor) (Gen.int 1 15))
     (fun ((cur, minor_val), parts) ->
       let m = Money.from_minor cur minor_val
@@ -381,21 +509,29 @@ let property_tests = [
         Test.all [
           Test.equal parts (List.length shares),
           Test.equal (Ok (Money.round_bankers m)) (sum_money cur shares),
+          Test.is_true "every share is a whole minor unit" (List.all (is_whole_minor cur) shares),
+          Test.is_true "shares differ by at most 1 minor unit" (spread_within_one_minor cur shares),
         ]
       )
     ),
   Test.property
-    "allocate obeys penny-exact conservation law and gives zero to zero weights"
+    "allocate obeys conservation, zero-weight zeroing, and weighted quota fairness"
     (Gen.pair (Gen.pair gen_currency gen_minor) gen_weights)
     (fun ((cur, minor_val), weights) ->
       let m = Money.from_minor cur minor_val
+      let total = Money.round_bankers m
+      let weight_sum = List.fold_left (+) 0 weights
       expect_ok "allocate" (Money.allocate weights m) (fun shares ->
-        let zero_weights_are_zero =
-          List.all (fun (w, s) -> w != 0 || Money.is_zero s) (List.zip weights shares)
+        let pairs = List.zip weights shares
+        let zero_weights_are_zero = List.all (fun (w, s) -> w != 0 || Money.is_zero s) pairs
+        let all_within_quota =
+          List.all (fun (w, s) -> within_weighted_quota cur total weight_sum w s) pairs
         Test.all [
           Test.equal (List.length weights) (List.length shares),
-          Test.equal (Ok (Money.round_bankers m)) (sum_money cur shares),
+          Test.equal (Ok total) (sum_money cur shares),
           Test.is_true "zero-weight slots receive zero" zero_weights_are_zero,
+          Test.is_true "every share is a whole minor unit" (List.all (is_whole_minor cur) shares),
+          Test.is_true "every share lies within 1 minor unit of weighted quota" all_within_quota,
         ]
       )
     ),
@@ -407,10 +543,15 @@ let property_tests = [
       let b = Money.from_minor cur b_minor
       let added_then_sub = Money.add a b |> Result.bind (Money.sub _ b)
       let expected_ord = compare a_minor b_minor
+      let sub_ord =
+        Result.map
+          (if Money.is_negative _1 then LT else if Money.is_positive _1 then GT else EQ)
+          (Money.sub a b)
       Test.all [
         Test.equal (Money.add b a) (Money.add a b),
         Test.equal (Ok a) added_then_sub,
         Test.equal (Ok expected_ord) (Money.compare_money a b),
+        Test.equal sub_ord (Money.compare_money a b),
       ]
     ),
   Test.property

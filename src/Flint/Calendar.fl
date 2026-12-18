@@ -83,6 +83,12 @@ import Codec
 import Flint.Internal.Ascii as Ascii
 
 /// A month of the Gregorian calendar (`January` through `December`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let n = Calendar.month_number Calendar.July // 7
+/// ```
 type Month =
   | January
   | February
@@ -99,26 +105,81 @@ type Month =
   deriving Eq, Ord, Hash, Show
 
 /// A day of the ISO 8601 week (`Monday` through `Sunday`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let iso = Calendar.weekday_iso_number Calendar.Friday // 5
+/// ```
 type Weekday = Monday | Tuesday | Wednesday | Thursday | Friday | Saturday | Sunday
   deriving Eq, Ord, Hash, Show
 
-/// A validated date in the proleptic Gregorian calendar with no time zone.
+/// A validated date in the proleptic Gregorian calendar (`-1000000-01-01`
+/// through `+1000000-12-31`) with no time zone.
+///
+/// Construct values with `date`, `date_ymd`, `parse_iso_date`, or `from_ordinal`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let launch = Calendar.date 2026 Calendar.July 4
+/// ```
 opaque type CivilDate = CivilDate Int Month Int
 
 /// A validated wall-clock time of day (`00:00:00.000`..`23:59:59.999`) with no
 /// calendar date and no time zone.
+///
+/// Construct values with `time`, `time_ms`, or `parse_iso_time`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let noon = Calendar.time 12 0 0
+/// ```
 opaque type CivilTime = CivilTime Int Int Int Int
 
 /// A closed calendar interval `[start, end]` where `start` is never after `end`.
+///
+/// Construct values with `range` or `parse_iso_range`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let week = Calendar.parse_iso_range "2026-07-01/2026-07-07"
+/// ```
 opaque type DateRange = DateRange CivilDate CivilDate
 
-/// An ISO 8601 week-numbering year and week index (`1..53`), where week 1
-/// contains the year's first Thursday.
+/// Read-only output projection record returned by `iso_week` for destructuring
+/// an ISO 8601 week-numbering `year` and week index (`week` in `1..53`), where
+/// week 1 contains the year's first Thursday.
+///
+/// Unlike opaque `CivilDate`, `CivilTime`, and `DateRange` domain types,
+/// `IsoWeek` is a plain projection record and is never accepted as an
+/// unchecked input by `Flint.Calendar` functions.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let week_num =
+///   match Calendar.parse_iso_date "2020-12-31" with
+///   | Ok d -> (Calendar.iso_week d).week // 53
+///   | Err _ -> 0
+/// ```
 type alias IsoWeek = { year : Int; week : Int }
 
-/// Failure modes returned by `Calendar` constructors and ISO parsers.
+/// Failure modes returned by `Calendar` constructors, ordinal conversions,
+/// holiday-aware business-day arithmetic, and ISO parsers.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let bad_date = Calendar.date_ymd 1900 2 29 // Err (Calendar.InvalidDate 1900 2 29)
+/// let bad_ord = Calendar.from_ordinal 999999999 // Err (Calendar.OrdinalOutOfRange 999999999)
+/// ```
 type CalendarError =
   | InvalidDate Int Int Int
+  | OrdinalOutOfRange Int
+  | NoBusinessDayFound
   | InvalidTime Int Int Int Int
   | InvalidRange CivilDate CivilDate
   | InvalidIsoDate String
@@ -131,6 +192,24 @@ let min_year = -1000000
 
 max_year : Int
 let max_year = 1000000
+
+min_date : CivilDate
+let min_date = CivilDate min_year January 1
+
+max_date : CivilDate
+let max_date = CivilDate max_year December 31
+
+min_month_index : Int
+let min_month_index = min_year * 12
+
+max_month_index : Int
+let max_month_index = max_year * 12 + 11
+
+max_business_day_scan : Int
+let max_business_day_scan = 4000
+
+max_business_span : Int
+let max_business_span = 522000000
 
 all_months : List Month
 let all_months = [
@@ -369,6 +448,12 @@ let days_in_month y m =
   | January | March | May | July | August | October | December -> 31
 
 /// Returns `366` for a leap year and `365` for a common year.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let days = Calendar.days_in_year 2024 // 366
+/// ```
 days_in_year : Int -> Int
 let days_in_year y = if is_leap_year y then 366 else 365
 
@@ -448,14 +533,32 @@ let parse_iso_date raw =
   | None -> Err (InvalidIsoDate raw)
 
 /// Returns the year component of a `CivilDate`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let y = Result.map Calendar.year (Calendar.parse_iso_date "2026-07-04") // Ok 2026
+/// ```
 year : CivilDate -> Int
 let year (CivilDate y _ _) = y
 
 /// Returns the `Month` component of a `CivilDate`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let m = Result.map Calendar.month (Calendar.parse_iso_date "2026-07-04") // Ok Calendar.July
+/// ```
 month : CivilDate -> Month
 let month (CivilDate _ m _) = m
 
 /// Returns the 1-based day-of-month component of a `CivilDate`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let dom = Result.map Calendar.day (Calendar.parse_iso_date "2026-07-04") // Ok 4
+/// ```
 day : CivilDate -> Int
 let day (CivilDate _ _ d) = d
 
@@ -494,17 +597,14 @@ let to_ordinal (CivilDate y m d) =
   let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy
   era * 146097 + doe - 305
 
-/// Converts a proleptic Gregorian Rata Die ordinal day number (`0001-01-01` is
-/// `1`, `1970-01-01` is `719163`) to a `CivilDate` via Howard Hinnant's
-/// `civil_from_days` algorithm.
-///
-/// ```flick
-/// import Flint.Calendar as Calendar
-///
-/// let d = Calendar.from_ordinal 719163 // 1970-01-01
-/// ```
-from_ordinal : Int -> CivilDate
-let from_ordinal ordinal =
+min_ordinal : Int
+let min_ordinal = to_ordinal min_date
+
+max_ordinal : Int
+let max_ordinal = to_ordinal max_date
+
+from_ordinal_unchecked : Int -> CivilDate
+let from_ordinal_unchecked ordinal =
   let z = ordinal + 305
   let era = (if z >= 0 then z else z - 146096) / 146097
   let doe = z - era * 146097
@@ -517,6 +617,23 @@ let from_ordinal ordinal =
   let y = if m_num <= 2 then y_raw + 1 else y_raw
   CivilDate y (month_from_index (m_num - 1)) d
 
+/// Converts a proleptic Gregorian Rata Die ordinal day number (`0001-01-01` is
+/// `1`, `1970-01-01` is `719163`) to a validated `CivilDate` via Howard
+/// Hinnant's `civil_from_days` algorithm, failing with `OrdinalOutOfRange`
+/// outside `-1000000-01-01`..`+1000000-12-31`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let d = Calendar.from_ordinal 719163 // Ok 1970-01-01
+/// ```
+from_ordinal : Int -> Result CalendarError CivilDate
+let from_ordinal ordinal =
+  if ordinal < min_ordinal || ordinal > max_ordinal then
+    Err (OrdinalOutOfRange ordinal)
+  else
+    Ok (from_ordinal_unchecked ordinal)
+
 /// Returns the day of the week for a `CivilDate`.
 ///
 /// ```flick
@@ -528,6 +645,12 @@ weekday : CivilDate -> Weekday
 let weekday d = weekday_from_index (mod_pos_int 7 (to_ordinal d - 1))
 
 /// Returns the 1-based ordinal day within the calendar year (`1..366`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let doy = Result.map Calendar.day_of_year (Calendar.parse_iso_date "2024-02-29") // Ok 60
+/// ```
 day_of_year : CivilDate -> Int
 let day_of_year (CivilDate y m d) =
   let m_num = month_number m
@@ -546,15 +669,22 @@ let day_of_year (CivilDate y m d) =
 iso_week : CivilDate -> IsoWeek
 let iso_week d =
   let wd = weekday_iso_number (weekday d)
-  let thursday = add_days (4 - wd) d
+  let thursday = from_ordinal_unchecked (to_ordinal d + (4 - wd))
   { year = year thursday; week = (day_of_year thursday - 1) / 7 + 1 }
 
 /// Returns the calendar quarter (`1..4`) containing `d`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let q = Result.map Calendar.quarter (Calendar.parse_iso_date "2026-10-15") // Ok 4
+/// ```
 quarter : CivilDate -> Int
 let quarter d = (month_number (month d) - 1) / 3 + 1
 
 /// Shifts `d` by `days` calendar days (positive moves forward, negative moves
-/// backward).
+/// backward), saturating at the supported calendar bounds
+/// (`-1000000-01-01`..`+1000000-12-31`).
 ///
 /// ```flick
 /// import Flint.Calendar as Calendar
@@ -562,7 +692,14 @@ let quarter d = (month_number (month d) - 1) / 3 + 1
 /// let next = Result.map (Calendar.add_days 1) (Calendar.parse_iso_date "2024-02-28")
 /// ```
 add_days : Int -> CivilDate -> CivilDate
-let add_days days d = from_ordinal (to_ordinal d + days)
+let add_days days d =
+  let ord = to_ordinal d
+  if days > 0 && days > max_ordinal - ord then
+    max_date
+  else if days < 0 && days < min_ordinal - ord then
+    min_date
+  else
+    from_ordinal_unchecked (ord + days)
 
 /// Returns the signed number of calendar days from `a` to `b`, equal to
 /// `to_ordinal b - to_ordinal a` (positive when `b` is after `a`).
@@ -580,7 +717,8 @@ let days_between a b = to_ordinal b - to_ordinal a
 
 /// Shifts `d` by `months` calendar months, clamping the day to the last valid
 /// day of the target month (for example, `2026-01-31` plus 1 month yields
-/// `2026-02-28`).
+/// `2026-02-28`) and saturating at the supported calendar bounds
+/// (`-1000000-01-01`..`+1000000-12-31`).
 ///
 /// ```flick
 /// import Flint.Calendar as Calendar
@@ -589,14 +727,21 @@ let days_between a b = to_ordinal b - to_ordinal a
 /// ```
 add_months : Int -> CivilDate -> CivilDate
 let add_months months (CivilDate y m d) =
-  let total = y * 12 + (month_number m - 1) + months
-  let target_year = floor_div total 12
-  let target_month = month_from_index (mod_pos_int 12 total)
-  let target_day = Int.min d (days_in_month target_year target_month)
-  CivilDate target_year target_month target_day
+  let cur = y * 12 + (month_number m - 1)
+  if months > 0 && months > max_month_index - cur then
+    max_date
+  else if months < 0 && months < min_month_index - cur then
+    min_date
+  else
+    let total = cur + months
+    let target_year = floor_div total 12
+    let target_month = month_from_index (mod_pos_int 12 total)
+    let target_day = Int.min d (days_in_month target_year target_month)
+    CivilDate target_year target_month target_day
 
 /// Shifts `d` by `years` calendar years, clamping February 29 to February 28
-/// when landing on a common year.
+/// when landing on a common year and saturating at the supported calendar
+/// bounds (`-1000000-01-01`..`+1000000-12-31`).
 ///
 /// ```flick
 /// import Flint.Calendar as Calendar
@@ -605,31 +750,74 @@ let add_months months (CivilDate y m d) =
 /// ```
 add_years : Int -> CivilDate -> CivilDate
 let add_years years (CivilDate y m d) =
-  let target_year = y + years
-  let target_day = Int.min d (days_in_month target_year m)
-  CivilDate target_year m target_day
+  if years > 0 && years > max_year - y then
+    max_date
+  else if years < 0 && years < min_year - y then
+    min_date
+  else
+    let target_year = y + years
+    let target_day = Int.min d (days_in_month target_year m)
+    CivilDate target_year m target_day
 
 /// Returns the first day of the month containing `d`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let first = Result.map Calendar.start_of_month (Calendar.parse_iso_date "2026-03-19")
+/// ```
 start_of_month : CivilDate -> CivilDate
 let start_of_month (CivilDate y m _) = CivilDate y m 1
 
 /// Returns the last day of the month containing `d`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let last = Result.map Calendar.end_of_month (Calendar.parse_iso_date "2024-02-10")
+/// ```
 end_of_month : CivilDate -> CivilDate
 let end_of_month (CivilDate y m _) = CivilDate y m (days_in_month y m)
 
-/// Returns the `Monday` starting the ISO week containing `d`.
+/// Returns the `Monday` starting the ISO week containing `d`, saturating at
+/// `-1000000-01-01` near the minimum supported year.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let mon = Result.map Calendar.start_of_week (Calendar.parse_iso_date "2024-02-29")
+/// ```
 start_of_week : CivilDate -> CivilDate
 let start_of_week d = add_days (1 - weekday_iso_number (weekday d)) d
 
-/// Returns the `Sunday` ending the ISO week containing `d`.
+/// Returns the `Sunday` ending the ISO week containing `d`, saturating at
+/// `+1000000-12-31` near the maximum supported year.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let sun = Result.map Calendar.end_of_week (Calendar.parse_iso_date "2024-02-29")
+/// ```
 end_of_week : CivilDate -> CivilDate
 let end_of_week d = add_days (7 - weekday_iso_number (weekday d)) d
 
 /// Returns `true` when `d` falls on `Monday` through `Friday`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let wd = Result.map Calendar.is_weekday (Calendar.parse_iso_date "2026-01-02") // Ok true
+/// ```
 is_weekday : CivilDate -> Bool
 let is_weekday d = weekday_iso_number (weekday d) <= 5
 
 /// Returns `true` when `d` falls on `Saturday` or `Sunday`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let we = Result.map Calendar.is_weekend (Calendar.parse_iso_date "2026-01-03") // Ok true
+/// ```
 is_weekend : CivilDate -> Bool
 let is_weekend d = weekday_iso_number (weekday d) >= 6
 
@@ -647,25 +835,26 @@ let is_business_day is_holiday d = is_weekday d && not (is_holiday d)
 add_business_days_forward : Int -> CivilDate -> CivilDate
 let add_business_days_forward n d =
   let wd = weekday_iso_number (weekday d)
-  let base = if wd == 6 then add_days (-1) d else if wd == 7 then add_days (-2) d else d
+  let base_shift = if wd == 6 then -1 else if wd == 7 then -2 else 0
   let idx = if wd >= 6 then 4 else wd - 1
   let total = idx + n
   let weeks = total / 5
   let rem = total % 5
-  add_days (weeks * 7 + (rem - idx)) base
+  add_days (base_shift + weeks * 7 + (rem - idx)) d
 
 add_business_days_backward : Int -> CivilDate -> CivilDate
 let add_business_days_backward steps d =
   let wd = weekday_iso_number (weekday d)
-  let base = if wd == 6 then add_days 2 d else if wd == 7 then add_days 1 d else d
+  let base_shift = if wd == 6 then 2 else if wd == 7 then 1 else 0
   let idx = if wd >= 6 then 0 else wd - 1
   let dist = (4 - idx) + steps
   let weeks = dist / 5
   let rem = dist % 5
-  add_days (-(weeks * 7 + idx + rem - 4)) base
+  add_days (base_shift - (weeks * 7 + idx + rem - 4)) d
 
 /// Adds `n` weekday business days (Monday through Friday, no holiday calendar)
-/// to `d` in constant time.
+/// to `d` in constant time, saturating at the supported calendar bounds
+/// (`-1000000-01-01`..`+1000000-12-31`).
 ///
 /// ```flick
 /// import Flint.Calendar as Calendar
@@ -676,26 +865,64 @@ add_business_days : Int -> CivilDate -> CivilDate
 let add_business_days n d =
   if n == 0 then
     d
+  else if n >= max_business_span then
+    max_date
+  else if n <= -max_business_span then
+    min_date
   else if n > 0 then
     add_business_days_forward n d
   else
     add_business_days_backward (-n) d
 
+find_next_business_ordinal : (CivilDate -> Bool) -> Int -> Int -> Option Int
+let find_next_business_ordinal is_holiday step start_ord =
+  let mut cur_ord = start_ord
+  let mut scanned = 0
+  let mut found = None
+  while found == None && scanned < max_business_day_scan do {
+    let next_ord = cur_ord + step
+    if next_ord < min_ordinal || next_ord > max_ordinal then
+      scanned = max_business_day_scan
+    else
+      cur_ord = next_ord
+      scanned = scanned + 1
+      if is_business_day is_holiday (from_ordinal_unchecked cur_ord) then found = Some cur_ord
+  }
+  found
+
 /// Adds `n` business days to `d`, skipping weekends and any date for which
 /// `is_holiday` returns `true`.
-add_business_days_with : (CivilDate -> Bool) -> Int -> CivilDate -> CivilDate
+///
+/// Returns `Err NoBusinessDayFound` if no business day is found within 4000
+/// consecutive calendar days or if the search hits the supported calendar
+/// bounds (`-1000000-01-01`..`+1000000-12-31`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let next =
+///   Calendar.parse_iso_date "2026-01-02"
+///     |> Result.bind (Calendar.add_business_days_with (fun _ -> false) 1)
+/// ```
+add_business_days_with : (CivilDate -> Bool) -> Int -> CivilDate -> Result CalendarError CivilDate
 let add_business_days_with is_holiday n d =
   if n == 0 then
-    d
+    Ok d
+  else if n > max_business_span || n < -max_business_span then
+    Err NoBusinessDayFound
   else
     let step = if n > 0 then 1 else -1
-    let mut remaining = Int.abs n
+    let mut remaining = if n > 0 then n else -n
     let mut cur_ord = to_ordinal d
-    while remaining > 0 do {
-      cur_ord = cur_ord + step
-      if is_business_day is_holiday (from_ordinal cur_ord) then remaining = remaining - 1
+    let mut failed = false
+    while remaining > 0 && not failed do {
+      match find_next_business_ordinal is_holiday step cur_ord with
+      | Some next_ord ->
+        cur_ord = next_ord
+        remaining = remaining - 1
+      | None -> failed = true
     }
-    from_ordinal cur_ord
+    if failed then Err NoBusinessDayFound else Ok (from_ordinal_unchecked cur_ord)
 
 count_weekdays_half_open : CivilDate -> CivilDate -> Int
 let count_weekdays_half_open lo hi =
@@ -706,13 +933,22 @@ let count_weekdays_half_open lo hi =
   let mut extra = 0
   let mut i = 1
   while i <= rem do {
-    if is_weekday (from_ordinal (lo_ord + i)) then extra = extra + 1
+    if is_weekday (from_ordinal_unchecked (lo_ord + i)) then extra = extra + 1
     i = i + 1
   }
   full_weeks * 5 + extra
 
 /// Returns the signed count of weekday business days (Monday through Friday)
 /// strictly after `a` up to and including `b` (negated when `b` precedes `a`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let count =
+///   match (Calendar.parse_iso_date "2026-01-02", Calendar.parse_iso_date "2026-01-05") with
+///   | (Ok a, Ok b) -> Calendar.business_days_between a b // 1
+///   | _ -> 0
+/// ```
 business_days_between : CivilDate -> CivilDate -> Int
 let business_days_between a b =
   match compare_date a b with
@@ -726,7 +962,7 @@ let count_business_half_open is_holiday lo hi =
   let mut cur = to_ordinal lo + 1
   let mut count = 0
   while cur <= end_ord do {
-    if is_business_day is_holiday (from_ordinal cur) then count = count + 1
+    if is_business_day is_holiday (from_ordinal_unchecked cur) then count = count + 1
     cur = cur + 1
   }
   count
@@ -734,6 +970,15 @@ let count_business_half_open is_holiday lo hi =
 /// Returns the signed count of business days strictly after `a` up to and
 /// including `b`, excluding weekends and dates where `is_holiday` is `true`
 /// (negated when `b` precedes `a`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let count =
+///   match (Calendar.parse_iso_date "2025-12-31", Calendar.parse_iso_date "2026-01-05") with
+///   | (Ok a, Ok b) -> Calendar.business_days_between_with (fun _ -> false) a b // 3
+///   | _ -> 0
+/// ```
 business_days_between_with : (CivilDate -> Bool) -> CivilDate -> CivilDate -> Int
 let business_days_between_with is_holiday a b =
   match compare_date a b with
@@ -776,6 +1021,12 @@ let time h m s = time_ms h m s 0
 
 /// Constructs a validated `CivilTime` from `hour` (`0..23`), `minute`
 /// (`0..59`), `second` (`0..59`), and `millisecond` (`0..999`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let t = Calendar.time_ms 14 30 5 250
+/// ```
 time_ms : Int -> Int -> Int -> Int -> Result CalendarError CivilTime
 let time_ms h m s ms =
   let valid_hm = h >= 0 && h <= 23 && m >= 0 && m <= 59
@@ -833,33 +1084,75 @@ let parse_iso_time raw =
   | None -> Err (InvalidIsoTime raw)
 
 /// Returns the hour component (`0..23`) of a `CivilTime`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let h = Result.map Calendar.hour (Calendar.time 9 30 0) // Ok 9
+/// ```
 hour : CivilTime -> Int
 let hour (CivilTime h _ _ _) = h
 
 /// Returns the minute component (`0..59`) of a `CivilTime`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let m = Result.map Calendar.minute (Calendar.time 9 30 0) // Ok 30
+/// ```
 minute : CivilTime -> Int
 let minute (CivilTime _ m _ _) = m
 
 /// Returns the second component (`0..59`) of a `CivilTime`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let s = Result.map Calendar.second (Calendar.time 9 30 45) // Ok 45
+/// ```
 second : CivilTime -> Int
 let second (CivilTime _ _ s _) = s
 
 /// Returns the millisecond component (`0..999`) of a `CivilTime`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let ms = Result.map Calendar.millisecond (Calendar.time_ms 9 30 0 250) // Ok 250
+/// ```
 millisecond : CivilTime -> Int
 let millisecond (CivilTime _ _ _ ms) = ms
 
 /// Formats a `CivilTime` as `HH:MM:SS` when `millisecond` is `0`, or
 /// `HH:MM:SS.mmm` when `millisecond > 0`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let iso = Result.map Calendar.to_iso_time (Calendar.time_ms 9 30 0 250) // Ok "09:30:00.250"
+/// ```
 to_iso_time : CivilTime -> String
 let to_iso_time (CivilTime h m s ms) =
   let base = pad2 h ++ ":" ++ pad2 m ++ ":" ++ pad2 s
   if ms > 0 then base ++ "." ++ pad3 ms else base
 
 /// Returns the number of whole seconds elapsed since `00:00:00` (`0..86399`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let secs = Result.map Calendar.to_total_seconds (Calendar.time 1 0 0) // Ok 3600
+/// ```
 to_total_seconds : CivilTime -> Int
 let to_total_seconds (CivilTime h m s _) = h * 3600 + m * 60 + s
 
 /// Returns the number of milliseconds elapsed since `00:00:00.000` (`0..86399999`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let total_ms = Result.map Calendar.to_total_millis (Calendar.time_ms 0 0 1 250) // Ok 1250
+/// ```
 to_total_millis : CivilTime -> Int
 let to_total_millis t = to_total_seconds t * 1000 + millisecond t
 
@@ -894,6 +1187,12 @@ let range start end =
   if compare_date start end == GT then Err (InvalidRange start end) else Ok (DateRange start end)
 
 /// Parses an ISO 8601 date interval `YYYY-MM-DD/YYYY-MM-DD`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let span = Calendar.parse_iso_range "2026-01-01/2026-01-31"
+/// ```
 parse_iso_range : String -> Result CalendarError DateRange
 let parse_iso_range raw =
   match String.split "/" raw with
@@ -905,39 +1204,101 @@ let parse_iso_range raw =
 
 /// Formats a `DateRange` in canonical ISO 8601 interval notation
 /// (`YYYY-MM-DD/YYYY-MM-DD`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let iso = Result.map Calendar.to_iso_range (Calendar.parse_iso_range "2026-01-01/2026-01-05")
+/// ```
 to_iso_range : DateRange -> String
 let to_iso_range (DateRange s e) = to_iso_date s ++ "/" ++ to_iso_date e
 
 /// Returns the inclusive start date of a `DateRange`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let start = Result.map Calendar.range_start (Calendar.parse_iso_range "2026-01-01/2026-01-05")
+/// ```
 range_start : DateRange -> CivilDate
 let range_start (DateRange s _) = s
 
 /// Returns the inclusive end date of a `DateRange`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let finish = Result.map Calendar.range_end (Calendar.parse_iso_range "2026-01-01/2026-01-05")
+/// ```
 range_end : DateRange -> CivilDate
 let range_end (DateRange _ e) = e
 
 /// Returns `true` when `d` lies within the closed interval `[start, end]` of `r`.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let inside =
+///   match (Calendar.parse_iso_date "2026-01-03", Calendar.parse_iso_range "2026-01-01/2026-01-05") with
+///   | (Ok d, Ok r) -> Calendar.range_contains d r // true
+///   | _ -> false
+/// ```
 range_contains : CivilDate -> DateRange -> Bool
 let range_contains d (DateRange s e) = compare_date d s != LT && compare_date d e != GT
 
 /// Returns `true` when two closed `DateRange` intervals share at least one day.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let touches =
+///   match
+///     (
+///       Calendar.parse_iso_range "2026-01-01/2026-01-05",
+///       Calendar.parse_iso_range "2026-01-05/2026-01-10",
+///     )
+///   with
+///   | (Ok a, Ok b) -> Calendar.range_overlaps a b // true
+///   | _ -> false
+/// ```
 range_overlaps : DateRange -> DateRange -> Bool
 let range_overlaps (DateRange s1 e1) (DateRange s2 e2) =
   compare_date s1 e2 != GT && compare_date s2 e1 != GT
 
 /// Returns the inclusive count of calendar days contained in `r` (always `>= 1`).
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let count = Result.map Calendar.range_days (Calendar.parse_iso_range "2026-01-01/2026-01-05") // Ok 5
+/// ```
 range_days : DateRange -> Int
 let range_days (DateRange s e) = days_between s e + 1
 
 /// Expands `r` into the ordered list of every `CivilDate` from `range_start r`
 /// through `range_end r` inclusive.
+///
+/// ```flick
+/// import Flint.Calendar as Calendar
+///
+/// let days = Result.map Calendar.range_to_list (Calendar.parse_iso_range "2026-01-01/2026-01-03")
+/// ```
 range_to_list : DateRange -> List CivilDate
 let range_to_list r =
   let start_ord = to_ordinal (range_start r)
-  List.initialize (range_days r) (fun i -> from_ordinal (start_ord + i))
+  List.initialize (range_days r) (fun i -> from_ordinal_unchecked (start_ord + i))
 
 /// JSON codec encoding a `CivilDate` as canonical ISO `YYYY-MM-DD` and
 /// decoding with `parse_iso_date`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Calendar as Calendar
+///
+/// let encoded =
+///   Calendar.parse_iso_date "2026-07-04"
+///     |> Result.map (Codec.encode_result Calendar.date_json)
+/// ```
 date_json : PureCodec Json CivilDate
 let date_json =
   Codec.transform_result
@@ -951,6 +1312,15 @@ let date_json =
 
 /// JSON codec encoding a `CivilTime` as canonical ISO `HH:MM:SS` (or
 /// `HH:MM:SS.mmm`) and decoding with `parse_iso_time`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Calendar as Calendar
+///
+/// let encoded =
+///   Calendar.time 14 30 0
+///     |> Result.map (Codec.encode_result Calendar.time_json)
+/// ```
 time_json : PureCodec Json CivilTime
 let time_json =
   Codec.transform_result
@@ -964,6 +1334,15 @@ let time_json =
 
 /// JSON codec encoding a `DateRange` as canonical ISO
 /// `YYYY-MM-DD/YYYY-MM-DD` and decoding with `parse_iso_range`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Calendar as Calendar
+///
+/// let encoded =
+///   Calendar.parse_iso_range "2026-07-01/2026-07-07"
+///     |> Result.map (Codec.encode_result Calendar.range_json)
+/// ```
 range_json : PureCodec Json DateRange
 let range_json =
   Codec.transform_result

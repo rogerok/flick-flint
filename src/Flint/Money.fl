@@ -68,17 +68,41 @@ import BigInt
 import Codec
 import Flint.Internal.Ascii as Ascii
 
-/// A validated ISO-4217 three-letter uppercase currency code paired with its
-/// number of minor decimal digits (`0..8`).
+/// A validated three-letter uppercase currency code paired with its number of
+/// minor decimal digits (`0..8`).
+///
+/// Construct standard active ISO-4217 currencies with `currency` (validating
+/// code membership and assigning official minor units), or construct custom
+/// precisions and synthetic 3-letter codes with `currency_with_minor_units`.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let eur = Money.currency "EUR"
+/// let custom = Money.currency_with_minor_units "USD" 4
+/// ```
 opaque type Currency = Currency String Int
 
 /// An exact decimal monetary amount bound to a single `Currency`.
 ///
 /// `Money` intentionally does not implement `Ord` because amounts in different
 /// currencies are incomparable; use `compare_money` instead.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let total = Money.from_minor Money.usd 1250 // 12.50 USD
+/// ```
 opaque type Money = Money Currency BigDecimal.BigDecimal
 
 /// Failure modes returned by `Money` and `Currency` constructors and operations.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let bad_cur = Money.currency "ZZZ" // Err (Money.InvalidCurrency "ZZZ")
+/// let mismatch = Money.add (Money.zero Money.usd) (Money.zero Money.eur)
+/// ```
 type MoneyError =
   | InvalidCurrency String
   | InvalidMinorUnits Int
@@ -93,19 +117,202 @@ type MoneyError =
 type alias AllocationSlot = { idx : Int; base : BigInt; rem : BigInt }
 
 zero_minor_codes : List String
-let zero_minor_codes = ["JPY", "KRW", "VND", "CLP", "ISK", "UGX"]
+let zero_minor_codes = [
+  "BIF",
+  "CLP",
+  "DJF",
+  "GNF",
+  "ISK",
+  "JPY",
+  "KMF",
+  "KRW",
+  "PYG",
+  "RWF",
+  "UGX",
+  "UYI",
+  "VND",
+  "VUV",
+  "XAF",
+  "XAG",
+  "XAU",
+  "XBA",
+  "XBB",
+  "XBC",
+  "XBD",
+  "XDR",
+  "XOF",
+  "XPD",
+  "XPF",
+  "XPT",
+  "XSU",
+  "XTS",
+  "XUA",
+  "XXX",
+]
 
 three_minor_codes : List String
-let three_minor_codes = ["KWD", "BHD", "OMR", "JOD", "TND", "IQD", "LYD"]
+let three_minor_codes = ["BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND"]
 
-default_minor_units : String -> Int
-let default_minor_units code =
-  if List.contains code zero_minor_codes then
-    0
+four_minor_codes : List String
+let four_minor_codes = ["CLF", "UYW"]
+
+two_minor_codes : List String
+let two_minor_codes = [
+  "AED",
+  "AFN",
+  "ALL",
+  "AMD",
+  "ANG",
+  "AOA",
+  "ARS",
+  "AUD",
+  "AWG",
+  "AZN",
+  "BAM",
+  "BBD",
+  "BDT",
+  "BGN",
+  "BMD",
+  "BND",
+  "BOB",
+  "BOV",
+  "BRL",
+  "BSD",
+  "BTN",
+  "BWP",
+  "BYN",
+  "BZD",
+  "CAD",
+  "CDF",
+  "CHE",
+  "CHF",
+  "CHW",
+  "CNY",
+  "COP",
+  "COU",
+  "CRC",
+  "CUP",
+  "CVE",
+  "CZK",
+  "DKK",
+  "DOP",
+  "DZD",
+  "EGP",
+  "ERN",
+  "ETB",
+  "EUR",
+  "FJD",
+  "FKP",
+  "GBP",
+  "GEL",
+  "GHS",
+  "GIP",
+  "GMD",
+  "GTQ",
+  "GYD",
+  "HKD",
+  "HNL",
+  "HTG",
+  "HUF",
+  "IDR",
+  "ILS",
+  "INR",
+  "IRR",
+  "JMD",
+  "KES",
+  "KGS",
+  "KHR",
+  "KPW",
+  "KYD",
+  "KZT",
+  "LAK",
+  "LBP",
+  "LKR",
+  "LRD",
+  "LSL",
+  "MAD",
+  "MDL",
+  "MGA",
+  "MKD",
+  "MMK",
+  "MNT",
+  "MOP",
+  "MRU",
+  "MUR",
+  "MVR",
+  "MWK",
+  "MXN",
+  "MXV",
+  "MYR",
+  "MZN",
+  "NAD",
+  "NGN",
+  "NIO",
+  "NOK",
+  "NPR",
+  "NZD",
+  "PAB",
+  "PEN",
+  "PGK",
+  "PHP",
+  "PKR",
+  "PLN",
+  "QAR",
+  "RON",
+  "RSD",
+  "RUB",
+  "SAR",
+  "SBD",
+  "SCR",
+  "SDG",
+  "SEK",
+  "SGD",
+  "SHP",
+  "SLE",
+  "SOS",
+  "SRD",
+  "SSP",
+  "STN",
+  "SVC",
+  "SYP",
+  "SZL",
+  "THB",
+  "TJS",
+  "TMT",
+  "TOP",
+  "TRY",
+  "TTD",
+  "TWD",
+  "TZS",
+  "UAH",
+  "USD",
+  "USN",
+  "UYU",
+  "UZS",
+  "VED",
+  "VES",
+  "WST",
+  "XCD",
+  "XCG",
+  "YER",
+  "ZAR",
+  "ZMW",
+  "ZWG",
+  "ZWL",
+]
+
+lookup_iso_minor_units : String -> Option Int
+let lookup_iso_minor_units code =
+  if List.contains code two_minor_codes then
+    Some 2
+  else if List.contains code zero_minor_codes then
+    Some 0
   else if List.contains code three_minor_codes then
-    3
+    Some 3
+  else if List.contains code four_minor_codes then
+    Some 4
   else
-    2
+    None
 
 is_valid_currency_code : String -> Bool
 let is_valid_currency_code code =
@@ -131,7 +338,9 @@ instance Hash Currency =
 
 instance Show Currency =
   let show (Currency code mu) =
-    if mu == default_minor_units code then code else code ++ "(" ++ Int.to_string mu ++ ")"
+    match lookup_iso_minor_units code with
+    | Some std_mu -> if mu == std_mu then code else code ++ "(" ++ Int.to_string mu ++ ")"
+    | None -> code ++ "(" ++ Int.to_string mu ++ ")"
 
 instance Display Currency =
   let display (Currency code _) = code
@@ -148,24 +357,34 @@ instance Show Money =
 instance Display Money =
   let display m = format m
 
-/// Constructs a `Currency` from a 3-letter uppercase ASCII ISO-4217 code using
-/// its standard minor unit precision (`0` for JPY/KRW/VND/CLP/ISK/UGX, `3` for
-/// KWD/BHD/OMR/JOD/TND/IQD/LYD, and `2` otherwise).
+/// Constructs a `Currency` from an active ISO-4217 3-letter uppercase code
+/// using its official minor unit precision (`0` for zero-minor currencies such
+/// as `JPY`/`KRW`/`BIF`/`CLP`/`VND`/`XAF`/`XOF`/`XPF` and non-subdivided
+/// special codes such as `XAU`/`XDR`/`XTS`/`XXX`, `3` for
+/// `BHD`/`IQD`/`JOD`/`KWD`/`LYD`/`OMR`/`TND`, `4` for `CLF`/`UYW`, and `2` for
+/// all other active ISO-4217 currencies).
+///
+/// Rejects unknown or malformed codes with `InvalidCurrency`.
 ///
 /// ```flick
 /// import Flint.Money as Money
 ///
 /// let kwd = Money.currency "KWD"
+/// let bif = Money.currency "BIF"
 /// ```
 currency : String -> Result MoneyError Currency
 let currency code =
-  if is_valid_currency_code code then
-    Ok (Currency code (default_minor_units code))
-  else
-    Err (InvalidCurrency code)
+  match lookup_iso_minor_units code with
+  | Some mu -> Ok (Currency code mu)
+  | None -> Err (InvalidCurrency code)
 
-/// Constructs a `Currency` from a 3-letter uppercase ASCII code and an
-/// explicit minor unit precision in `0..8`.
+/// Constructs a `Currency` from any 3-letter uppercase ASCII code (`AAA`..`ZZZ`)
+/// and an explicit minor unit precision in `0..8`.
+///
+/// Unlike `currency`, this constructor validates 3-letter uppercase shape rather
+/// than ISO-4217 membership so callers can represent sub-cent pricing precision
+/// (such as `"USD"` with 4 digits) or custom/synthetic currencies (such as
+/// `"BTC"` with 8 digits).
 ///
 /// ```flick
 /// import Flint.Money as Money
@@ -181,47 +400,113 @@ let currency_with_minor_units code mu =
   else
     Ok (Currency code mu)
 
-/// Returns the 3-letter uppercase ISO-4217 code of `cur`.
+/// Returns the 3-letter uppercase currency code of `cur`.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.usd // "USD"
+/// ```
 currency_code : Currency -> String
 let currency_code (Currency code _) = code
 
 /// Returns the number of minor decimal digits (`0..8`) of `cur`.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let digits = Money.minor_units Money.jpy // 0
+/// ```
 minor_units : Currency -> Int
 let minor_units (Currency _ mu) = mu
 
 /// United States Dollar (`USD`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.usd // "USD"
+/// ```
 usd : Currency
 let usd = Currency "USD" 2
 
 /// Euro (`EUR`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.eur // "EUR"
+/// ```
 eur : Currency
 let eur = Currency "EUR" 2
 
 /// British Pound Sterling (`GBP`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.gbp // "GBP"
+/// ```
 gbp : Currency
 let gbp = Currency "GBP" 2
 
 /// Japanese Yen (`JPY`, 0 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let digits = Money.minor_units Money.jpy // 0
+/// ```
 jpy : Currency
 let jpy = Currency "JPY" 0
 
 /// Russian Ruble (`RUB`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.rub // "RUB"
+/// ```
 rub : Currency
 let rub = Currency "RUB" 2
 
 /// Swiss Franc (`CHF`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.chf // "CHF"
+/// ```
 chf : Currency
 let chf = Currency "CHF" 2
 
 /// Canadian Dollar (`CAD`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.cad // "CAD"
+/// ```
 cad : Currency
 let cad = Currency "CAD" 2
 
 /// Australian Dollar (`AUD`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.aud // "AUD"
+/// ```
 aud : Currency
 let aud = Currency "AUD" 2
 
 /// Chinese Yuan Renminbi (`CNY`, 2 minor units).
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let code = Money.currency_code Money.cny // "CNY"
+/// ```
 cny : Currency
 let cny = Currency "CNY" 2
 
@@ -233,6 +518,19 @@ let bd_one = BigDecimal.from_integer 1n
 
 bd_hundred : BigDecimal.BigDecimal
 let bd_hundred = BigDecimal.from_integer 100n
+
+bd_hundredth : BigDecimal.BigDecimal
+let bd_hundredth =
+  match BigDecimal.from_bigint 1n 2.0 with
+  | Ok bd -> bd
+  | Err _ -> bd_zero
+
+mul_result :
+  BigDecimal.BigDecimal -> BigDecimal.BigDecimal -> Result MoneyError BigDecimal.BigDecimal
+let mul_result a b =
+  match BigDecimal.multiply (BigDecimal.normalize a) (BigDecimal.normalize b) with
+  | Ok prod -> Ok prod
+  | Err (BigDecimal.DecimalError msg) -> Err (InvalidAmount msg)
 
 safe_multiply : BigDecimal.BigDecimal -> BigDecimal.BigDecimal -> BigDecimal.BigDecimal
 let safe_multiply a b =
@@ -248,6 +546,13 @@ let from_minor_bigint cur units =
   | Err _ -> Money cur bd_zero
 
 /// Constructs a `Money` value from a `Currency` and an exact `BigDecimal`.
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let m = Money.from_decimal Money.usd (BigDecimal.from_integer 42n)
+/// ```
 from_decimal : Currency -> BigDecimal.BigDecimal -> Money
 let from_decimal cur amt = Money cur amt
 
@@ -321,34 +626,82 @@ from_minor : Currency -> Int -> Money
 let from_minor cur units = from_minor_bigint cur (into units)
 
 /// Returns a zero `Money` amount in `cur`.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let empty = Money.zero Money.usd // 0.00 USD
+/// ```
 zero : Currency -> Money
 let zero cur = from_minor_bigint cur 0n
 
 /// Returns the underlying `BigDecimal` amount of `m`.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let amt = Money.amount (Money.from_minor Money.usd 1250)
+/// ```
 amount : Money -> BigDecimal.BigDecimal
 let amount (Money _ amt) = amt
 
 /// Returns the `Currency` of `m`.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let cur = Money.money_currency (Money.from_minor Money.eur 500) // Money.eur
+/// ```
 money_currency : Money -> Currency
 let money_currency (Money cur _) = cur
 
 /// Returns `true` when `m` equals zero.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let ok = Money.is_zero (Money.zero Money.usd) // true
+/// ```
 is_zero : Money -> Bool
 let is_zero (Money _ amt) = BigDecimal.is_zero amt
 
 /// Returns `true` when `m` is strictly greater than zero.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let ok = Money.is_positive (Money.from_minor Money.usd 100) // true
+/// ```
 is_positive : Money -> Bool
 let is_positive (Money _ amt) = BigDecimal.is_positive amt
 
 /// Returns `true` when `m` is strictly less than zero.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let ok = Money.is_negative (Money.from_minor Money.usd (-100)) // true
+/// ```
 is_negative : Money -> Bool
 let is_negative (Money _ amt) = BigDecimal.is_negative amt
 
 /// Returns the non-negative magnitude of `m` in the same currency.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let pos = Money.abs (Money.from_minor Money.usd (-250)) // 2.50 USD
+/// ```
 abs : Money -> Money
 let abs (Money cur amt) = Money cur (BigDecimal.abs amt)
 
 /// Negates the amount of `m` in the same currency.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let credit = Money.negate (Money.from_minor Money.usd 250) // -2.50 USD
+/// ```
 negate : Money -> Money
 let negate (Money cur amt) = Money cur (BigDecimal.negate amt)
 
@@ -356,6 +709,14 @@ let negate (Money cur amt) = Money cur (BigDecimal.negate amt)
 ///
 /// If `mode` is `BigDecimal.Exact` and rounding would lose digits, `m` is
 /// returned unchanged.
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let rounded =
+///   Result.map (Money.round_to_minor BigDecimal.HalfAwayFromZero) (Money.parse Money.usd "2.345")
+/// ```
 round_to_minor : BigDecimal.RoundingMode -> Money -> Money
 let round_to_minor mode (Money cur amt) =
   let scale_f = Int.to_float (minor_units cur)
@@ -374,10 +735,16 @@ let round_to_minor mode (Money cur amt) =
 round_bankers : Money -> Money
 let round_bankers m = round_to_minor BigDecimal.HalfEven m
 
+find_exp_index : String -> Option Int
+let find_exp_index text =
+  match String.index_of "e" text with
+  | Some idx -> Some idx
+  | None -> String.index_of "E" text
+
 format_amount : Int -> BigDecimal.BigDecimal -> String
 let format_amount mu amt =
   let plain = BigDecimal.to_string_normal amt
-  if String.contains "e" plain || String.contains "E" plain || mu == 0 then
+  if Option.is_some (find_exp_index plain) || mu == 0 then
     plain
   else
     match String.index_of "." plain with
@@ -412,27 +779,65 @@ let add (Money c1 a1) (Money c2 a2) =
 
 /// Subtracts the second `Money` value from the first (`a - b`), failing with
 /// `CurrencyMismatch` if their currencies differ.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let diff = Money.sub (Money.from_minor Money.usd 500) (Money.from_minor Money.usd 250)
+/// ```
 sub : Money -> Money -> Result MoneyError Money
 let sub (Money c1 a1) (Money c2 a2) =
   if eq c1 c2 then Ok (Money c1 (BigDecimal.subtract a1 a2)) else Err (CurrencyMismatch c1 c2)
 
 /// Compares two `Money` values of the same currency, failing with
 /// `CurrencyMismatch` if their currencies differ.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let ord = Money.compare_money (Money.from_minor Money.usd 500) (Money.from_minor Money.usd 250)
+/// // Ok GT
+/// ```
 compare_money : Money -> Money -> Result MoneyError Ordering
 let compare_money (Money c1 a1) (Money c2 a2) =
   if eq c1 c2 then Ok (BigDecimal.compare_decimal a1 a2) else Err (CurrencyMismatch c1 c2)
 
 /// Multiplies `m` by an exact `BigDecimal` factor without rounding.
+///
+/// Operands must have combined `BigDecimal` scale within IEEE-754 safe-integer
+/// bounds (`±(2^53 - 1)`).
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let doubled = Money.multiply (BigDecimal.from_integer 2n) (Money.from_minor Money.usd 500)
+/// ```
 multiply : BigDecimal.BigDecimal -> Money -> Money
 let multiply factor (Money cur amt) = Money cur (safe_multiply amt factor)
 
 /// Multiplies `m` by `factor` and rounds the result to the currency's
 /// `minor_units` with `mode`.
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let scaled =
+///   Money.multiply_rounded BigDecimal.HalfEven (BigDecimal.from_integer 3n) (Money.from_minor Money.usd 250)
+/// ```
 multiply_rounded : BigDecimal.RoundingMode -> BigDecimal.BigDecimal -> Money -> Money
 let multiply_rounded mode factor m = round_to_minor mode (multiply factor m)
 
 /// Divides `m` by `divisor`, rounding to the currency's `minor_units` using
 /// `mode`, or returning `DivisionByZero` when `divisor` is zero.
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let third = Money.divide_with BigDecimal.HalfEven (BigDecimal.from_integer 3n) (Money.from_minor Money.usd 1000)
+/// ```
 divide_with : BigDecimal.RoundingMode -> BigDecimal.BigDecimal -> Money -> Result MoneyError Money
 let divide_with mode divisor (Money cur amt) =
   if BigDecimal.is_zero divisor then
@@ -448,12 +853,6 @@ let parse_signed_bigint text =
   let cleaned =
     if String.starts_with "+" text then String.slice 1 (String.length text) text else text
   Option.with_default 0n (BigInt.parse cleaned)
-
-find_exp_index : String -> Option Int
-let find_exp_index text =
-  match String.index_of "e" text with
-  | Some idx -> Some idx
-  | None -> String.index_of "E" text
 
 int_decimal_to_bigint : BigDecimal.BigDecimal -> BigInt
 let int_decimal_to_bigint bd =
@@ -571,15 +970,24 @@ let allocate weights m =
       |> List.sort_by compare_slot_by_index
     Ok (List.map (fun slot -> from_minor_bigint cur (slot.base * sign)) distributed)
 
-/// Computes `pct` percent of `m` rounded to the currency's `minor_units` using
-/// `mode`.
+/// Computes `pct` percent of `m` (`m * pct / 100`) rounded to the currency's
+/// `minor_units` using `mode`.
+///
+/// Division by `100` is performed exactly before rounding; if `mode` is
+/// `BigDecimal.Exact` and rounding would lose fractional digits, the exact
+/// unrounded percentage amount is returned unchanged.
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let half =
+///   Money.percent_of_with BigDecimal.HalfAwayFromZero (BigDecimal.from_integer 50n) (Money.from_minor Money.usd 5)
+/// ```
 percent_of_with : BigDecimal.RoundingMode -> BigDecimal.BigDecimal -> Money -> Money
 let percent_of_with mode pct (Money cur amt) =
-  let scale_f = Int.to_float (minor_units cur)
-  let prod = safe_multiply amt pct
-  match BigDecimal.divide_to_scale scale_f mode prod bd_hundred with
-  | Ok res -> Money cur res
-  | Err _ -> Money cur prod
+  let exact_pct = safe_multiply (safe_multiply amt pct) bd_hundredth
+  round_to_minor mode (Money cur exact_pct)
 
 /// Computes `pct` percent of `m` rounded to the currency's `minor_units` using
 /// banker's rounding (`BigDecimal.HalfEven`).
@@ -595,6 +1003,14 @@ let percent_of pct m = percent_of_with BigDecimal.HalfEven pct m
 
 /// Applies a percentage discount (`0 <= pct <= 100`) to `m`, rounding the
 /// resulting amount to the currency's `minor_units` with `HalfEven`.
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let discounted = Money.apply_discount (BigDecimal.from_integer 15n) (Money.from_minor Money.usd 10000)
+/// // Ok (85.00 USD)
+/// ```
 apply_discount : BigDecimal.BigDecimal -> Money -> Result MoneyError Money
 let apply_discount pct m =
   if BigDecimal.is_negative pct || BigDecimal.compare_decimal pct bd_hundred == GT then
@@ -605,6 +1021,14 @@ let apply_discount pct m =
 
 /// Adds a non-negative percentage tax (`rate >= 0`) to `m`, rounding the
 /// resulting total to the currency's `minor_units` with `HalfEven`.
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let taxed = Money.add_tax (BigDecimal.from_integer 10n) (Money.from_minor Money.usd 10000)
+/// // Ok (110.00 USD)
+/// ```
 add_tax : BigDecimal.BigDecimal -> Money -> Result MoneyError Money
 let add_tax rate m =
   if BigDecimal.is_negative rate then
@@ -618,6 +1042,12 @@ let add_tax rate m =
 ///
 /// Fails with `CurrencyMismatch` when currencies differ, `DivisionByZero` when
 /// `revenue` is zero, or `InvalidAmount` when `revenue` is negative.
+///
+/// ```flick
+/// import Flint.Money as Money
+///
+/// let margin = Money.gross_margin (Money.from_minor Money.usd 10000) (Money.from_minor Money.usd 6000)
+/// ```
 gross_margin : Money -> Money -> Result MoneyError BigDecimal.BigDecimal
 let gross_margin (Money c_rev rev) (Money c_cost cost) =
   if not (eq c_rev c_cost) then
@@ -627,10 +1057,12 @@ let gross_margin (Money c_rev rev) (Money c_cost cost) =
   else if BigDecimal.is_negative rev then
     Err (InvalidAmount "revenue must be positive")
   else
-    let profit_pct = safe_multiply (BigDecimal.subtract rev cost) bd_hundred
-    match BigDecimal.divide_to_scale 4.0 BigDecimal.HalfEven profit_pct rev with
-    | Ok margin -> Ok (BigDecimal.normalize margin)
-    | Err (BigDecimal.DecimalError msg) -> Err (InvalidAmount msg)
+    match mul_result (BigDecimal.subtract rev cost) bd_hundred with
+    | Err err -> Err err
+    | Ok profit_pct ->
+      match BigDecimal.divide_to_scale 4.0 BigDecimal.HalfEven profit_pct rev with
+      | Ok margin -> Ok (BigDecimal.normalize margin)
+      | Err (BigDecimal.DecimalError msg) -> Err (InvalidAmount msg)
 
 mul_at_scale : Float -> BigDecimal.BigDecimal -> BigDecimal.BigDecimal -> BigDecimal.BigDecimal
 let mul_at_scale sc a b =
@@ -656,6 +1088,14 @@ let pow_decimal sc base exp =
 ///
 /// Rejects negative `rate_percent` (`InvalidRate`) or negative `periods`
 /// (`InvalidPeriod`).
+///
+/// ```flick
+/// import BigDecimal
+/// import Flint.Money as Money
+///
+/// let grown =
+///   Money.compound_interest (BigDecimal.from_integer 5n) 10 (Money.from_minor Money.usd 100000)
+/// ```
 compound_interest : BigDecimal.BigDecimal -> Int -> Money -> Result MoneyError Money
 let compound_interest rate_percent periods principal =
   if BigDecimal.is_negative rate_percent then
@@ -678,8 +1118,9 @@ let compound_interest rate_percent periods principal =
     | Err (BigDecimal.DecimalError msg) -> Err (InvalidRate msg)
     | Ok per_period ->
       let growth = pow_decimal 24.0 per_period periods
-      let total = safe_multiply (amount principal) growth
-      Ok (round_bankers (Money cur total))
+      match mul_result (amount principal) growth with
+      | Err err -> Err err
+      | Ok total -> Ok (round_bankers (Money cur total))
 
 compute_amortized_payment :
   Currency -> BigDecimal.BigDecimal -> BigDecimal.BigDecimal -> Int -> Result MoneyError Money
@@ -697,17 +1138,20 @@ let compute_amortized_payment cur principal_amt rate_bd months =
         (BigDecimal.from_integer (into months))
         (Money cur principal_amt)
     else
-      let numer = safe_multiply (safe_multiply principal_amt monthly_rate) growth
-      let scale_f = Int.to_float (minor_units cur)
-      match BigDecimal.divide_to_scale scale_f BigDecimal.HalfEven numer denom with
-      | Ok payment -> Ok (Money cur payment)
-      | Err (BigDecimal.DecimalError msg) -> Err (InvalidAmount msg)
+      match mul_result principal_amt monthly_rate |> Result.bind (mul_result _ growth) with
+      | Err err -> Err err
+      | Ok numer ->
+        let scale_f = Int.to_float (minor_units cur)
+        match BigDecimal.divide_to_scale scale_f BigDecimal.HalfEven numer denom with
+        | Ok payment -> Ok (Money cur payment)
+        | Err (BigDecimal.DecimalError msg) -> Err (InvalidAmount msg)
 
 /// Computes the fixed monthly payment for an amortized loan with
 /// `annual_rate_percent >= 0`, `months > 0`, and non-negative `principal`,
 /// rounded to the currency's `minor_units` with `HalfEven`.
 ///
-/// At `0%` annual interest, returns exact `principal / months`.
+/// At `0%` annual interest, returns `principal / months` rounded to the
+/// currency's `minor_units` with `BigDecimal.HalfEven`.
 ///
 /// ```flick
 /// import Flint.Money as Money
@@ -745,7 +1189,16 @@ let parse_formatted_money text =
   | _ -> Err (InvalidAmount text)
 
 /// JSON codec encoding a `Currency` as its 3-letter ISO-4217 code and decoding
-/// with `currency`.
+/// with `currency`, resolving active ISO-4217 codes to their standard minor
+/// units (custom minor-unit overrides from `currency_with_minor_units` are not
+/// encoded in the 3-letter JSON string).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Money as Money
+///
+/// let encoded = Codec.encode_result Money.currency_json Money.usd
+/// ```
 currency_json : PureCodec Json Currency
 let currency_json =
   Codec.transform_result
@@ -758,7 +1211,15 @@ let currency_json =
     String.json
 
 /// JSON codec encoding `Money` as canonical `"<amount> <CODE>"` (for example
-/// `"12.50 USD"`) and decoding back into `Money`.
+/// `"12.50 USD"`) and decoding by parsing the decimal amount and resolving
+/// `<CODE>` with `currency` (standard active ISO-4217 minor units).
+///
+/// ```flick
+/// import Codec
+/// import Flint.Money as Money
+///
+/// let encoded = Codec.encode_result Money.json (Money.from_minor Money.usd 1250)
+/// ```
 json : PureCodec Json Money
 let json =
   Codec.transform_result
