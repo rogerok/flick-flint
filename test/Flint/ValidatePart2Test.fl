@@ -33,6 +33,17 @@ let expect_ok label res check =
   | Ok value -> check value
   | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
 
+expect_ok2 :
+  String ->
+  Result ValidationError a ->
+  Result ValidationError b ->
+  (a -> b -> Test.Assertion) ->
+  Test.Assertion
+let expect_ok2 label res_a res_b check =
+  expect_ok (label ++ " (first)") res_a (fun a ->
+    expect_ok (label ++ " (second)") res_b (check a _)
+  )
+
 decode_json_str : PureCodec Json a -> String -> Result SchemaError a
 let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
 
@@ -197,21 +208,26 @@ slug_tests : List Test.Test
 let slug_tests = [
   Test.test "Slug.parse accepts canonical slugs and supports Eq/Ord/Hash/Show/Display" (fun () ->
     let max_slug = String.repeat 128 "a"
-    expect_ok "simple" (Slug.parse "hello-world-2026") (fun s ->
-      expect_ok "single" (Slug.parse "a") (fun one ->
-        expect_ok "max" (Slug.parse max_slug) (fun m ->
+    expect_ok2
+      "simple_pair"
+      (Slug.parse "hello-world-2026")
+      (Slug.from_text "Hello, World 2026!")
+      (fun s s2 ->
+        expect_ok2 "single_and_max" (Slug.parse "a") (Slug.parse max_slug) (fun one m ->
           Test.all [
             Test.equal "hello-world-2026" (Slug.value s),
             Test.equal "hello-world-2026" (display s),
             Test.equal "Slug(\"hello-world-2026\")" (show s),
-            Test.equal (Ok s) (Slug.parse "hello-world-2026"),
-            Test.equal (hash s) (hash s),
+            Test.equal s s2,
+            Test.equal (hash s) (hash s2),
+            Test.equal EQ (compare s s2),
+            Test.is_true "distinct slugs not equal" (s != one),
+            Test.is_true "distinct slugs hash differently" (hash s != hash one),
             Test.equal LT (compare one s),
             Test.equal 128 (String.length (Slug.value m)),
           ]
         )
       )
-    )
   ),
   Test.test
     "Slug.parse rejects uppercase, bad hyphens, punctuation, empty, and >128 chars"
@@ -263,23 +279,33 @@ let e164_tests = [
   Test.test
     "E164.parse accepts strict 7..15 digit numbers and exposes value/digits/instances"
     (fun () ->
-      expect_ok "min7" (E164.parse "+1234567") (fun min7 ->
-        expect_ok "us" (E164.parse "+14155552671") (fun us ->
-          expect_ok "max15" (E164.parse "+999999999999999") (fun max15 ->
-            Test.all [
-              Test.equal "+14155552671" (E164.value us),
-              Test.equal "14155552671" (E164.digits us),
-              Test.equal "+14155552671" (display us),
-              Test.equal "E164(\"+14155552671\")" (show us),
-              Test.equal (hash us) (hash us),
-              Test.equal LT (compare min7 us),
-              Test.equal LT (compare us max15),
-              Test.equal "1234567" (E164.digits min7),
-              Test.equal "999999999999999" (E164.digits max15),
-            ]
-          )
+      expect_ok2
+        "us_pair"
+        (E164.parse "+14155552671")
+        (E164.parse_lenient "+1 (415) 555-2671")
+        (fun us us_lenient ->
+          expect_ok2
+            "bounds"
+            (E164.parse "+1234567")
+            (E164.parse "+999999999999999")
+            (fun min7 max15 ->
+              Test.all [
+                Test.equal "+14155552671" (E164.value us),
+                Test.equal "14155552671" (E164.digits us),
+                Test.equal "+14155552671" (display us),
+                Test.equal "E164(\"+14155552671\")" (show us),
+                Test.equal us us_lenient,
+                Test.equal (hash us) (hash us_lenient),
+                Test.equal EQ (compare us us_lenient),
+                Test.is_true "distinct numbers not equal" (us != min7),
+                Test.is_true "distinct numbers hash differently" (hash us != hash min7),
+                Test.equal LT (compare min7 us),
+                Test.equal LT (compare us max15),
+                Test.equal "1234567" (E164.digits min7),
+                Test.equal "999999999999999" (E164.digits max15),
+              ]
+            )
         )
-      )
     ),
   Test.test
     "E164.parse_lenient strips spaces, hyphens, and parentheses while enforcing E.164"
@@ -355,6 +381,9 @@ let hex_tests = [
               Test.equal (Some 4) (Hex.byte_length even),
               Test.equal same even,
               Test.equal (hash same) (hash even),
+              Test.equal EQ (compare same even),
+              Test.is_true "distinct hex values not equal" (even != odd),
+              Test.is_true "distinct hex values hash differently" (hash even != hash odd),
               Test.equal "abc" (Hex.value odd),
               Test.equal "0xabc" (Hex.with_prefix odd),
               Test.equal false (Hex.is_even_length odd),
@@ -428,30 +457,52 @@ let base64_valid_tests = [
   Test.test
     "Base64.parse_url_safe accepts padded and unpadded inputs and distinguishes variants"
     (fun () ->
-      expect_ok "std_same" (Base64.parse_standard "Zm9v") (fun std_v ->
-        expect_ok "url_same" (Base64.parse_url_safe "Zm9v") (fun url_v ->
-          expect_ok "unpad1" (Base64.parse_url_safe "_w") (fun u1 ->
-            expect_ok "pad1" (Base64.parse_url_safe "_w==") (fun u1p ->
-              expect_ok "unpad2" (Base64.parse_url_safe "__8") (fun u2 ->
-                expect_ok "alpha" (Base64.parse_url_safe "-__-") (fun u3 ->
-                  Test.all [
-                    Test.equal Base64.UrlSafe (Base64.variant url_v),
-                    Test.is_true "distinct variants" (std_v != url_v),
-                    Test.equal LT (compare std_v url_v),
-                    Test.equal LT (compare Base64.Standard Base64.UrlSafe),
-                    Test.equal (hash url_v) (hash url_v),
-                    Test.equal "Base64(UrlSafe, \"Zm9v\")" (show url_v),
-                    Test.equal 1 (Base64.decoded_byte_length u1),
-                    Test.equal 1 (Base64.decoded_byte_length u1p),
-                    Test.equal 2 (Base64.decoded_byte_length u2),
-                    Test.equal 3 (Base64.decoded_byte_length u3),
-                  ]
+      expect_ok2
+        "std_pair"
+        (Base64.parse_standard "Zm9v")
+        (Base64.parse_standard "Zm9v")
+        (fun std_v std_v2 ->
+          expect_ok2
+            "url_pair"
+            (Base64.parse_url_safe "Zm9v")
+            (Base64.parse_url_safe "Zm9v")
+            (fun url_v url_v2 ->
+              expect_ok2
+                "unpad1_and_pad1"
+                (Base64.parse_url_safe "_w")
+                (Base64.parse_url_safe "_w==")
+                (fun u1 u1p ->
+                  expect_ok2
+                    "unpad2_and_alpha"
+                    (Base64.parse_url_safe "__8")
+                    (Base64.parse_url_safe "-__-")
+                    (fun u2 u3 ->
+                      Test.all [
+                        Test.equal Base64.UrlSafe (Base64.variant url_v),
+                        Test.equal std_v std_v2,
+                        Test.equal (hash std_v) (hash std_v2),
+                        Test.equal EQ (compare std_v std_v2),
+                        Test.equal url_v url_v2,
+                        Test.equal (hash url_v) (hash url_v2),
+                        Test.equal EQ (compare url_v url_v2),
+                        Test.is_true "distinct variants" (std_v != url_v),
+                        Test.is_true
+                          "distinct variants hash differently"
+                          (hash std_v != hash url_v),
+                        Test.is_true "distinct payloads not equal" (url_v != u1),
+                        Test.is_true "distinct payloads hash differently" (hash url_v != hash u1),
+                        Test.equal LT (compare std_v url_v),
+                        Test.equal LT (compare Base64.Standard Base64.UrlSafe),
+                        Test.equal "Base64(UrlSafe, \"Zm9v\")" (show url_v),
+                        Test.equal 1 (Base64.decoded_byte_length u1),
+                        Test.equal 1 (Base64.decoded_byte_length u1p),
+                        Test.equal 2 (Base64.decoded_byte_length u2),
+                        Test.equal 3 (Base64.decoded_byte_length u3),
+                      ]
+                    )
                 )
-              )
             )
-          )
         )
-      )
     ),
 ]
 
@@ -548,24 +599,33 @@ let username_tests = [
     "Username.parse canonicalizes case and accepts valid boundaries and separators"
     (fun () ->
       let max_user = "a" ++ String.repeat 31 "9"
-      expect_ok "ada" (Username.parse "Ada_Lovelace-1") (fun ada ->
-        expect_ok "min3" (Username.parse "a_1") (fun min3 ->
-          expect_ok "max32" (Username.parse max_user) (fun max32 ->
-            expect_ok "prefixed" (Username.parse "admin1") (fun admin1 ->
-              Test.all [
-                Test.equal "ada_lovelace-1" (Username.value ada),
-                Test.equal "ada_lovelace-1" (display ada),
-                Test.equal "Username(\"ada_lovelace-1\")" (show ada),
-                Test.equal (Ok ada) (Username.parse "ada_lovelace-1"),
-                Test.equal (hash ada) (hash ada),
-                Test.equal LT (compare min3 ada),
-                Test.equal 32 (String.length (Username.value max32)),
-                Test.equal "admin1" (Username.value admin1),
-              ]
-            )
+      expect_ok2
+        "ada_pair"
+        (Username.parse "Ada_Lovelace-1")
+        (Username.parse "ada_lovelace-1")
+        (fun ada ada_lower ->
+          expect_ok "min3" (Username.parse "a_1") (fun min3 ->
+            expect_ok2
+              "max32_and_prefixed"
+              (Username.parse max_user)
+              (Username.parse "admin1")
+              (fun max32 admin1 ->
+                Test.all [
+                  Test.equal "ada_lovelace-1" (Username.value ada),
+                  Test.equal "ada_lovelace-1" (display ada),
+                  Test.equal "Username(\"ada_lovelace-1\")" (show ada),
+                  Test.equal ada ada_lower,
+                  Test.equal (hash ada) (hash ada_lower),
+                  Test.equal EQ (compare ada ada_lower),
+                  Test.is_true "distinct usernames not equal" (ada != min3),
+                  Test.is_true "distinct usernames hash differently" (hash ada != hash min3),
+                  Test.equal LT (compare min3 ada),
+                  Test.equal 32 (String.length (Username.value max32)),
+                  Test.equal "admin1" (Username.value admin1),
+                ]
+              )
           )
         )
-      )
     ),
   Test.test
     "Username.parse rejects bad lengths, boundaries, consecutive separators, and invalid chars"
