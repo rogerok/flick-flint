@@ -1,0 +1,161 @@
+/// Validated ITU-T E.164 international telephone numbers (`E164`) with strict
+/// canonical parsing (`parse`) and separator-stripping lenient parsing
+/// (`parse_lenient`).
+///
+/// A canonical E.164 number begins with `"+"` followed by `7..15` ASCII decimal
+/// digits whose leading digit (the start of the country calling code) is
+/// `'1'..'9'`.
+///
+/// ```flick
+/// import Flint.Validate.E164 as E164
+///
+/// let strict = E164.parse "+14155552671"
+/// let formatted = E164.parse_lenient "+1 (415) 555-2671"
+/// ```
+module Flint.Validate.E164 exposing (
+  E164,
+  digits,
+  json,
+  parse,
+  parse_lenient,
+  value,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+plus_prefix_length : Int
+let plus_prefix_length = 1
+
+min_e164_digits : Int
+let min_e164_digits = 7
+
+max_e164_digits : Int
+let max_e164_digits = 15
+
+/// A validated ITU-T E.164 international telephone number stored in canonical
+/// `"+<digits>"` form (for example `"+14155552671"`).
+///
+/// ```flick
+/// import Flint.Validate.E164 as E164
+///
+/// let phone = E164.parse "+442071838750"
+/// ```
+opaque type E164 = E164 String
+
+instance Eq E164 =
+  let eq (E164 a) (E164 b) = a == b
+
+instance Ord E164 =
+  let compare (E164 a) (E164 b) = compare a b
+
+instance Hash E164 =
+  let hash (E164 a) = hash a
+
+instance Show E164 =
+  let show (E164 a) = "E164(" ++ show a ++ ")"
+
+instance Display E164 =
+  let display (E164 a) = a
+
+is_nonzero_digit : String -> Bool
+let is_nonzero_digit ch = Ascii.is_digit ch && ch != "0"
+
+is_valid_digit_body : String -> Bool
+let is_valid_digit_body body =
+  let len = String.length body
+  let chars = String.chars body
+  let valid_first =
+    match List.head chars with
+    | Some first -> is_nonzero_digit first
+    | None -> false
+  len >= min_e164_digits && len <= max_e164_digits && valid_first && List.all Ascii.is_digit chars
+
+validate_e164 : String -> String -> Result ValidationError E164
+let validate_e164 raw candidate =
+  if not (String.starts_with "+" candidate) then
+    Err (InvalidE164 raw)
+  else
+    let body = String.slice plus_prefix_length (String.length candidate) candidate
+    if is_valid_digit_body body then Ok (E164 candidate) else Err (InvalidE164 raw)
+
+/// Parses a strictly canonical ITU-T E.164 phone number.
+///
+/// Requires a leading `"+"` followed immediately by `7..15` ASCII digits with
+/// the first digit in `'1'..'9'`. Rejects spaces, hyphens, parentheses, or any
+/// other characters with `InvalidE164`.
+///
+/// ```flick
+/// import Flint.Validate.E164 as E164
+///
+/// let ok = E164.parse "+14155552671"
+/// let bad = E164.parse "+1 415 555 2671"
+/// ```
+parse : String -> Result ValidationError E164
+let parse raw = validate_e164 raw raw
+
+/// Parses an ITU-T E.164 phone number after stripping ASCII spaces (`" "`),
+/// hyphens (`"-"`), and parentheses (`"("`, `")"`).
+///
+/// Still requires the leading `"+"` and `7..15` ASCII digits starting with
+/// `'1'..'9'`, canonicalizing the result to `"+<digits>"`. Returns
+/// `Err (InvalidE164 raw)` with the original input on failure.
+///
+/// ```flick
+/// import Flint.Validate.E164 as E164
+///
+/// let ok = E164.parse_lenient "+1 (415) 555-2671"
+/// let bad = E164.parse_lenient "(415) 555-2671"
+/// ```
+parse_lenient : String -> Result ValidationError E164
+let parse_lenient raw =
+  let cleaned =
+    raw
+    |> String.replace_all " " ""
+    |> String.replace_all "-" ""
+    |> String.replace_all "(" ""
+    |> String.replace_all ")" ""
+  validate_e164 raw cleaned
+
+/// Returns the canonical E.164 string including the leading `"+"`
+/// (for example `"+14155552671"`).
+///
+/// ```flick
+/// import Flint.Validate.E164 as E164
+///
+/// let canonical = Result.map E164.value (E164.parse_lenient "+1 (415) 555-2671")
+/// ```
+value : E164 -> String
+let value (E164 s) = s
+
+/// Returns the `7..15` ASCII digits without the leading `"+"`
+/// (for example `"14155552671"`).
+///
+/// ```flick
+/// import Flint.Validate.E164 as E164
+///
+/// let raw_digits = Result.map E164.digits (E164.parse "+14155552671")
+/// ```
+digits : E164 -> String
+let digits (E164 s) = String.slice plus_prefix_length (String.length s) s
+
+/// Canonical JSON codec encoding and decoding an `E164` as a strict E.164 JSON
+/// string validated via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.E164 as E164
+///
+/// let encoded = E164.parse "+14155552671" |> Result.map (Codec.encode_result E164.json)
+/// ```
+json : PureCodec Json E164
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok phone -> Ok phone
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

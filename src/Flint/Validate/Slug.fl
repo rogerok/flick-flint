@@ -1,0 +1,135 @@
+/// Validated canonical URL slugs (`Slug`) plus lossy conversion from arbitrary
+/// text via `Flint.Text.slugify`.
+///
+/// A canonical `Slug` is 1..128 ASCII characters drawn exclusively from
+/// lowercase letters, decimal digits, and hyphens (`[a-z0-9-]`), with no
+/// leading hyphen, no trailing hyphen, and no consecutive `"--"`.
+///
+/// ```flick
+/// import Flint.Validate.Slug as Slug
+///
+/// let parsed = Slug.parse "release-notes-2026"
+/// let derived = Slug.from_text "Café & Crème Brûlée!"
+/// ```
+module Flint.Validate.Slug exposing (
+  Slug,
+  from_text,
+  json,
+  parse,
+  value,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Text as Text
+import Flint.Validate.Error exposing (ValidationError(..))
+
+min_slug_length : Int
+let min_slug_length = 1
+
+max_slug_length : Int
+let max_slug_length = 128
+
+/// A validated canonical URL slug (`1..128` characters matching `[a-z0-9-]`
+/// without leading, trailing, or consecutive hyphens).
+///
+/// ```flick
+/// import Flint.Validate.Slug as Slug
+///
+/// let slug = Slug.parse "hello-world"
+/// ```
+opaque type Slug = Slug String
+
+instance Eq Slug =
+  let eq (Slug a) (Slug b) = a == b
+
+instance Ord Slug =
+  let compare (Slug a) (Slug b) = compare a b
+
+instance Hash Slug =
+  let hash (Slug a) = hash a
+
+instance Show Slug =
+  let show (Slug a) = "Slug(" ++ show a ++ ")"
+
+instance Display Slug =
+  let display (Slug a) = a
+
+is_slug_char : String -> Bool
+let is_slug_char ch = Ascii.is_lower ch || Ascii.is_digit ch || ch == "-"
+
+is_valid_slug : String -> Bool
+let is_valid_slug raw =
+  let len = String.length raw
+  let valid_hyphens =
+    not (String.starts_with "-" raw)
+      && not (String.ends_with "-" raw)
+      && not (String.contains "--" raw)
+  len >= min_slug_length
+    && len <= max_slug_length
+    && valid_hyphens
+    && List.all is_slug_char (String.chars raw)
+
+/// Parses a strictly canonical URL slug.
+///
+/// Accepts non-empty strings of at most 128 characters consisting solely of
+/// `[a-z0-9-]`, with no leading hyphen, no trailing hyphen, and no consecutive
+/// `"--"`. Rejects uppercase letters, whitespace, punctuation, empty strings,
+/// and strings longer than 128 characters with `InvalidSlug`.
+///
+/// ```flick
+/// import Flint.Validate.Slug as Slug
+///
+/// let ok = Slug.parse "flint-0-1-release"
+/// let bad = Slug.parse "Bad_Slug!"
+/// ```
+parse : String -> Result ValidationError Slug
+let parse raw = if is_valid_slug raw then Ok (Slug raw) else Err (InvalidSlug raw)
+
+/// Derives a canonical `Slug` from free-form text using `Flint.Text.slugify`
+/// and validates the result with `parse`.
+///
+/// Returns `Err (InvalidSlug raw)` when slugification produces an empty string
+/// (for example punctuation-only input) or exceeds the 128-character limit.
+///
+/// ```flick
+/// import Flint.Validate.Slug as Slug
+///
+/// let ok = Slug.from_text "Hello, World! 2026"
+/// let empty = Slug.from_text "!!!"
+/// ```
+from_text : String -> Result ValidationError Slug
+let from_text raw =
+  match parse (Text.slugify raw) with
+  | Ok slug -> Ok slug
+  | Err _ -> Err (InvalidSlug raw)
+
+/// Returns the canonical slug string.
+///
+/// ```flick
+/// import Flint.Validate.Slug as Slug
+///
+/// let text = Result.map Slug.value (Slug.parse "getting-started")
+/// ```
+value : Slug -> String
+let value (Slug s) = s
+
+/// Canonical JSON codec encoding and decoding a `Slug` as a JSON string
+/// validated via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Slug as Slug
+///
+/// let encoded = Slug.parse "getting-started" |> Result.map (Codec.encode_result Slug.json)
+/// ```
+json : PureCodec Json Slug
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok slug -> Ok slug
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

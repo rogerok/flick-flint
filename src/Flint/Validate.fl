@@ -1,0 +1,69 @@
+/// Structured-identifier validation domain (`Flint.Validate`) re-exporting
+/// `ValidationError(..)` and all 10 opaque validated identifier types plus
+/// their supporting classification enums.
+///
+/// Each identifier enforces validity by construction via `parse` (or variant
+/// parsers) and exposes canonical accessors and a JSON codec (`json`). Network
+/// addresses and hostnames (`IpAddress`, `IpNetwork`, `MacAddress`,
+/// `DomainName`) are intentionally omitted because Flick's `std.Net` owns that
+/// domain.
+///
+/// Submodules:
+/// - `Flint.Validate.Email` — practical RFC 5321/5322 email addresses (`Email`)
+/// - `Flint.Validate.Uuid` — canonical 8-4-4-4-12 UUIDs (`Uuid`, `UuidVariant`)
+/// - `Flint.Validate.Iban` — ISO 13616 bank account numbers with Mod 97-10 (`Iban`)
+/// - `Flint.Validate.CardNumber` — Luhn-checked payment card PANs with default masking (`CardNumber`, `CardNetwork`)
+/// - `Flint.Validate.Isbn` — ISBN-10 and ISBN-13 book identifiers (`Isbn`, `IsbnFormat`)
+/// - `Flint.Validate.Slug` — canonical URL slugs (`Slug`)
+/// - `Flint.Validate.E164` — ITU-T E.164 international phone numbers (`E164`)
+/// - `Flint.Validate.Hex` — raw and byte-aligned hexadecimal strings (`Hex`)
+/// - `Flint.Validate.Base64` — RFC 4648 standard and URL-safe Base64 (`Base64`, `Base64Variant`)
+/// - `Flint.Validate.Username` — policy-enforced application handles (`Username`)
+/// - `Flint.Validate.Error` — shared `ValidationError` sum type
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+/// import Flint.Validate.E164 as E164
+/// import Flint.Validate.Email as Email
+/// import Flint.Validate.Hex as Hex
+/// import Flint.Validate.Slug as Slug
+/// import Flint.Validate.Username as Username
+/// import Flint.Validate.Uuid as Uuid
+///
+/// let email = Email.parse "ada@example.org"
+/// let id = Uuid.parse "550e8400-e29b-41d4-a716-446655440000"
+/// let slug = Slug.from_text "Hello Flint!"
+/// let phone = E164.parse_lenient "+1 (415) 555-2671"
+/// let digest = Hex.parse_bytes "DEADBEEF"
+/// let token = Base64.parse_url_safe "Zm9vYg"
+/// let handle = Username.parse "Ada_Lovelace"
+/// ```
+module Flint.Validate exposing (
+  Base64,
+  Base64Variant(..),
+  CardNetwork(..),
+  CardNumber,
+  E164,
+  Email,
+  Hex,
+  Iban,
+  Isbn,
+  IsbnFormat(..),
+  Slug,
+  Username,
+  Uuid,
+  UuidVariant(..),
+  ValidationError(..),
+)
+
+import Flint.Validate.Base64 exposing (Base64, Base64Variant(..))
+import Flint.Validate.CardNumber exposing (CardNetwork(..), CardNumber)
+import Flint.Validate.E164 exposing (E164)
+import Flint.Validate.Email exposing (Email)
+import Flint.Validate.Error exposing (ValidationError(..))
+import Flint.Validate.Hex exposing (Hex)
+import Flint.Validate.Iban exposing (Iban)
+import Flint.Validate.Isbn exposing (Isbn, IsbnFormat(..))
+import Flint.Validate.Slug exposing (Slug)
+import Flint.Validate.Username exposing (Username)
+import Flint.Validate.Uuid exposing (Uuid, UuidVariant(..))

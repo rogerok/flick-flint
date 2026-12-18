@@ -1,0 +1,860 @@
+module Flint.ValidatePart2Test exposing (tests)
+
+import Codec
+import Flint
+import Flint.Calendar as Calendar
+import Flint.Color as Color
+import Flint.Geo as Geo
+import Flint.Money as Money
+import Flint.Safe as Safe
+import Flint.Semver as Semver
+import Flint.Units as Units
+import Flint.Units.Length as Length
+import Flint.Units.Temperature as Temperature
+import Flint.Validate as Validate
+import Flint.Validate.Base64 as Base64
+import Flint.Validate.CardNumber as CardNumber
+import Flint.Validate.E164 as E164
+import Flint.Validate.Email as Email
+import Flint.Validate.Error exposing (ValidationError(..))
+import Flint.Validate.Hex as Hex
+import Flint.Validate.Iban as Iban
+import Flint.Validate.Isbn as Isbn
+import Flint.Validate.Slug as Slug
+import Flint.Validate.Username as Username
+import Flint.Validate.Uuid as Uuid
+import Gen
+import Json
+import Test
+
+expect_ok : String -> Result ValidationError a -> (a -> Test.Assertion) -> Test.Assertion
+let expect_ok label res check =
+  match res with
+  | Ok value -> check value
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
+decode_json_str : PureCodec Json a -> String -> Result SchemaError a
+let decode_json_str codec raw = Json.parse raw |> Result.bind (Codec.decode_result codec)
+
+roundtrip_json : PureCodec Json a -> a -> Result SchemaError a
+let roundtrip_json codec value =
+  Codec.encode_result codec value
+  |> Result.bind (fun encoded -> decode_json_str codec (Json.stringify encoded))
+
+is_schema_err : Result SchemaError a -> Bool
+let is_schema_err res =
+  match res with
+  | Err _ -> true
+  | Ok _ -> false
+
+is_invalid_base64 : Result ValidationError Base64.Base64 -> Bool
+let is_invalid_base64 res =
+  match res with
+  | Err (InvalidBase64 _) -> true
+  | _ -> false
+
+// --- Pure reference Base64 encoder for property tests ---
+
+std_b64_table : String
+let std_b64_table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+
+url_b64_table : String
+let url_b64_table = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+
+b64_char : String -> Int -> String
+let b64_char table idx = String.slice idx (idx + 1) table
+
+encode_b64_chunks : String -> Bool -> List Int -> String
+let rec encode_b64_chunks table padded bytes =
+  match bytes with
+  | [] -> ""
+  | [b0] ->
+    let c0 = Int.shift_right_unsigned b0 2
+    let c1 = Int.shift_left (Int.bit_and b0 0x03) 4
+    let pad = if padded then "==" else ""
+    b64_char table c0 ++ b64_char table c1 ++ pad
+  | [b0, b1] ->
+    let c0 = Int.shift_right_unsigned b0 2
+    let c1 = Int.bit_or (Int.shift_left (Int.bit_and b0 0x03) 4) (Int.shift_right_unsigned b1 4)
+    let c2 = Int.shift_left (Int.bit_and b1 0x0F) 2
+    let pad = if padded then "=" else ""
+    b64_char table c0 ++ b64_char table c1 ++ b64_char table c2 ++ pad
+  | [b0, b1, b2, ...rest] ->
+    let c0 = Int.shift_right_unsigned b0 2
+    let c1 = Int.bit_or (Int.shift_left (Int.bit_and b0 0x03) 4) (Int.shift_right_unsigned b1 4)
+    let c2 = Int.bit_or (Int.shift_left (Int.bit_and b1 0x0F) 2) (Int.shift_right_unsigned b2 6)
+    let c3 = Int.bit_and b2 0x3F
+    b64_char table c0
+      ++ b64_char table c1
+      ++ b64_char table c2
+      ++ b64_char table c3
+      ++ encode_b64_chunks table padded rest
+
+// --- Generators ---
+
+gen_slug_segment : Gen.Gen String
+let gen_slug_segment =
+  let alnum = ["a", "b", "m", "x", "z", "0", "3", "7", "9"]
+  Gen.map
+    (fun (head, tail) -> head ++ String.join "" tail)
+    (Gen.pair (Gen.one_of alnum) (Gen.list 6 (Gen.one_of alnum)))
+
+gen_valid_slug : Gen.Gen String
+let gen_valid_slug =
+  Gen.map
+    (fun (s1, (s2, (s3, count))) ->
+      if count == 1 then
+        s1
+      else if count == 2 then
+        s1 ++ "-" ++ s2
+      else
+        s1 ++ "-" ++ s2 ++ "-" ++ s3
+    )
+    (Gen.pair
+      gen_slug_segment
+      (Gen.pair gen_slug_segment (Gen.pair gen_slug_segment (Gen.int 1 3))))
+
+gen_exact_chars : Int -> List String -> Gen.Gen String
+let gen_exact_chars count alphabet =
+  let step = Gen.one_of alphabet
+  build : Int -> Gen.Gen String
+  let rec build remaining =
+    if remaining <= 1 then
+      step
+    else
+      Gen.map (fun (h, t) -> h ++ t) (Gen.pair step (build (remaining - 1)))
+  build count
+
+digit_alphabet : List String
+let digit_alphabet = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+nonzero_digit_alphabet : List String
+let nonzero_digit_alphabet = ["1", "2", "3", "4", "5", "6", "7", "8", "9"]
+
+gen_valid_e164_digits : Gen.Gen String
+let gen_valid_e164_digits =
+  Gen.map
+    (fun ((first, rest), total_len) -> first ++ String.slice 0 (total_len - 1) rest)
+    (Gen.pair
+      (Gen.pair (Gen.one_of nonzero_digit_alphabet) (gen_exact_chars 14 digit_alphabet))
+      (Gen.int 7 15))
+
+hex_alphabet : List String
+let hex_alphabet = [
+  "0",
+  "1",
+  "2",
+  "3",
+  "4",
+  "5",
+  "6",
+  "7",
+  "8",
+  "9",
+  "a",
+  "b",
+  "c",
+  "d",
+  "e",
+  "f",
+  "A",
+  "B",
+  "C",
+  "D",
+  "E",
+  "F",
+]
+
+gen_valid_hex : Gen.Gen String
+let gen_valid_hex =
+  Gen.map
+    (fun (head, tail) -> head ++ String.join "" tail)
+    (Gen.pair (Gen.one_of hex_alphabet) (Gen.list 15 (Gen.one_of hex_alphabet)))
+
+gen_bytes : Gen.Gen (List Int)
+let gen_bytes = Gen.list 18 (Gen.int 0 255)
+
+gen_username_piece : Gen.Gen String
+let gen_username_piece =
+  let chars = ["a", "B", "g", "M", "z", "0", "4", "9"]
+  Gen.map
+    (fun (h, t) -> h ++ String.join "" t)
+    (Gen.pair (Gen.one_of chars) (Gen.list 4 (Gen.one_of chars)))
+
+gen_valid_username : Gen.Gen String
+let gen_valid_username =
+  let first_letters = ["a", "A", "c", "K", "q", "Z"]
+  let seps = ["-", "_", ""]
+  Gen.map
+    (fun ((first, p1), (sep, p2)) -> first ++ "x" ++ p1 ++ sep ++ p2)
+    (Gen.pair
+      (Gen.pair (Gen.one_of first_letters) gen_username_piece)
+      (Gen.pair (Gen.one_of seps) gen_username_piece))
+
+// --- Unit tests: Slug ---
+
+slug_tests : List Test.Test
+let slug_tests = [
+  Test.test "Slug.parse accepts canonical slugs and supports Eq/Ord/Hash/Show/Display" (fun () ->
+    let max_slug = String.repeat 128 "a"
+    expect_ok "simple" (Slug.parse "hello-world-2026") (fun s ->
+      expect_ok "single" (Slug.parse "a") (fun one ->
+        expect_ok "max" (Slug.parse max_slug) (fun m ->
+          Test.all [
+            Test.equal "hello-world-2026" (Slug.value s),
+            Test.equal "hello-world-2026" (display s),
+            Test.equal "Slug(\"hello-world-2026\")" (show s),
+            Test.equal (Ok s) (Slug.parse "hello-world-2026"),
+            Test.equal (hash s) (hash s),
+            Test.equal LT (compare one s),
+            Test.equal 128 (String.length (Slug.value m)),
+          ]
+        )
+      )
+    )
+  ),
+  Test.test
+    "Slug.parse rejects uppercase, bad hyphens, punctuation, empty, and >128 chars"
+    (fun () ->
+      let over_max = String.repeat 129 "a"
+      Test.all [
+        Test.equal (Err (InvalidSlug "")) (Slug.parse ""),
+        Test.equal (Err (InvalidSlug "Hello")) (Slug.parse "Hello"),
+        Test.equal (Err (InvalidSlug "-leading")) (Slug.parse "-leading"),
+        Test.equal (Err (InvalidSlug "trailing-")) (Slug.parse "trailing-"),
+        Test.equal (Err (InvalidSlug "double--hyphen")) (Slug.parse "double--hyphen"),
+        Test.equal (Err (InvalidSlug "under_score")) (Slug.parse "under_score"),
+        Test.equal (Err (InvalidSlug "has space")) (Slug.parse "has space"),
+        Test.equal (Err (InvalidSlug "café")) (Slug.parse "café"),
+        Test.equal (Err (InvalidSlug over_max)) (Slug.parse over_max),
+      ]
+    ),
+  Test.test
+    "Slug.from_text transliterates free-form text and rejects empty or overlong results"
+    (fun () ->
+      let too_long_text = String.repeat 129 "A"
+      expect_ok "cafe" (Slug.from_text "Café & Crème Brûlée!") (fun cafe ->
+        expect_ok "spaces" (Slug.from_text "  Hello,   World 2026! ") (fun hello ->
+          Test.all [
+            Test.equal "cafe-creme-brulee" (Slug.value cafe),
+            Test.equal "hello-world-2026" (Slug.value hello),
+            Test.equal (Err (InvalidSlug "")) (Slug.from_text ""),
+            Test.equal (Err (InvalidSlug "!!! --- ???")) (Slug.from_text "!!! --- ???"),
+            Test.equal (Err (InvalidSlug too_long_text)) (Slug.from_text too_long_text),
+          ]
+        )
+      )
+    ),
+  Test.test "Slug.json round-trips canonical slugs and rejects invalid JSON strings" (fun () ->
+    expect_ok "s" (Slug.parse "flint-release-1") (fun s ->
+      Test.all [
+        Test.equal (Ok s) (roundtrip_json Slug.json s),
+        Test.is_true "rejects uppercase" (is_schema_err (decode_json_str Slug.json "\"Bad-Slug\"")),
+        Test.is_true "rejects empty" (is_schema_err (decode_json_str Slug.json "\"\"")),
+      ]
+    )
+  ),
+]
+
+// --- Unit tests: E164 ---
+
+e164_tests : List Test.Test
+let e164_tests = [
+  Test.test
+    "E164.parse accepts strict 7..15 digit numbers and exposes value/digits/instances"
+    (fun () ->
+      expect_ok "min7" (E164.parse "+1234567") (fun min7 ->
+        expect_ok "us" (E164.parse "+14155552671") (fun us ->
+          expect_ok "max15" (E164.parse "+999999999999999") (fun max15 ->
+            Test.all [
+              Test.equal "+14155552671" (E164.value us),
+              Test.equal "14155552671" (E164.digits us),
+              Test.equal "+14155552671" (display us),
+              Test.equal "E164(\"+14155552671\")" (show us),
+              Test.equal (hash us) (hash us),
+              Test.equal LT (compare min7 us),
+              Test.equal LT (compare us max15),
+              Test.equal "1234567" (E164.digits min7),
+              Test.equal "999999999999999" (E164.digits max15),
+            ]
+          )
+        )
+      )
+    ),
+  Test.test
+    "E164.parse_lenient strips spaces, hyphens, and parentheses while enforcing E.164"
+    (fun () ->
+      expect_ok "strict" (E164.parse "+14155552671") (fun strict ->
+        expect_ok "lenient" (E164.parse_lenient " +1 (415) 555-2671 ") (fun lenient ->
+          expect_ok "uk" (E164.parse_lenient "+44-20-7183-8750") (fun uk ->
+            Test.all [
+              Test.equal strict lenient,
+              Test.equal "+442071838750" (E164.value uk),
+              Test.equal (Err (InvalidE164 "(415) 555-2671")) (E164.parse_lenient "(415) 555-2671"),
+              Test.equal (Err (InvalidE164 "+0 (123) 456-7")) (E164.parse_lenient "+0 (123) 456-7"),
+              Test.equal
+                (Err (InvalidE164 "+1.415.555.2671"))
+                (E164.parse_lenient "+1.415.555.2671"),
+            ]
+          )
+        )
+      )
+    ),
+  Test.test
+    "E164.parse rejects formatting, leading zero, missing plus, and out-of-range lengths"
+    (fun () ->
+      Test.all [
+        Test.equal (Err (InvalidE164 "")) (E164.parse ""),
+        Test.equal (Err (InvalidE164 "+")) (E164.parse "+"),
+        Test.equal (Err (InvalidE164 "14155552671")) (E164.parse "14155552671"),
+        Test.equal (Err (InvalidE164 "+04155552671")) (E164.parse "+04155552671"),
+        Test.equal (Err (InvalidE164 "+123456")) (E164.parse "+123456"),
+        Test.equal (Err (InvalidE164 "+1234567890123456")) (E164.parse "+1234567890123456"),
+        Test.equal (Err (InvalidE164 "+1 415 555 2671")) (E164.parse "+1 415 555 2671"),
+        Test.equal (Err (InvalidE164 "+1-415-555-2671")) (E164.parse "+1-415-555-2671"),
+        Test.equal (Err (InvalidE164 "+1415555abcd")) (E164.parse "+1415555abcd"),
+      ]
+    ),
+  Test.test
+    "E164.json round-trips strict numbers and rejects formatted or invalid JSON strings"
+    (fun () ->
+      expect_ok "phone" (E164.parse "+14155552671") (fun phone ->
+        Test.all [
+          Test.equal (Ok phone) (roundtrip_json E164.json phone),
+          Test.is_true
+            "rejects formatted"
+            (is_schema_err (decode_json_str E164.json "\"+1 (415) 555-2671\"")),
+          Test.is_true "rejects invalid" (is_schema_err (decode_json_str E164.json "\"+0123456\"")),
+        ]
+      )
+    ),
+]
+
+// --- Unit tests: Hex ---
+
+hex_tests : List Test.Test
+let hex_tests = [
+  Test.test
+    "Hex.parse and parse_bytes canonicalize case and expose length/prefix helpers"
+    (fun () ->
+      expect_ok "even" (Hex.parse_bytes "DEADBEEF") (fun even ->
+        expect_ok "odd" (Hex.parse "AbC") (fun odd ->
+          expect_ok "same" (Hex.parse "deadbeef") (fun same ->
+            Test.all [
+              Test.equal "deadbeef" (Hex.value even),
+              Test.equal "deadbeef" (display even),
+              Test.equal "Hex(\"deadbeef\")" (show even),
+              Test.equal "0xdeadbeef" (Hex.with_prefix even),
+              Test.equal true (Hex.is_even_length even),
+              Test.equal (Some 4) (Hex.byte_length even),
+              Test.equal same even,
+              Test.equal (hash same) (hash even),
+              Test.equal "abc" (Hex.value odd),
+              Test.equal "0xabc" (Hex.with_prefix odd),
+              Test.equal false (Hex.is_even_length odd),
+              Test.equal None (Hex.byte_length odd),
+              Test.equal LT (compare odd even),
+            ]
+          )
+        )
+      )
+    ),
+  Test.test
+    "Hex rejects empty, 0x-prefixed, non-hex, and odd-length inputs in parse_bytes"
+    (fun () ->
+      Test.all [
+        Test.equal (Err (InvalidHex "")) (Hex.parse ""),
+        Test.equal (Err (InvalidHex "")) (Hex.parse_bytes ""),
+        Test.equal (Err (InvalidHex "0xdeadbeef")) (Hex.parse "0xdeadbeef"),
+        Test.equal (Err (InvalidHex "0Xdeadbeef")) (Hex.parse_bytes "0Xdeadbeef"),
+        Test.equal (Err (InvalidHex "dead beef")) (Hex.parse "dead beef"),
+        Test.equal (Err (InvalidHex "deadbeeg")) (Hex.parse "deadbeeg"),
+        Test.equal (Err (InvalidHex "abc")) (Hex.parse_bytes "abc"),
+        Test.equal (Err (InvalidHex "f")) (Hex.parse_bytes "f"),
+      ]
+    ),
+  Test.test "Hex.json round-trips, normalizes case, and rejects invalid JSON strings" (fun () ->
+    expect_ok "hex" (Hex.parse "deadbeef") (fun h ->
+      Test.all [
+        Test.equal (Ok h) (roundtrip_json Hex.json h),
+        Test.equal (Ok h) (decode_json_str Hex.json "\"DEADBEEF\""),
+        Test.is_true "rejects prefix" (is_schema_err (decode_json_str Hex.json "\"0xdead\"")),
+      ]
+    )
+  ),
+]
+
+// --- Unit tests: Base64 ---
+
+base64_valid_tests : List Test.Test
+let base64_valid_tests = [
+  Test.test
+    "Base64.parse_standard matches RFC 4648 section 10 vectors and decoded byte lengths"
+    (fun () ->
+      expect_ok "empty" (Base64.parse_standard "") (fun b0 ->
+        expect_ok "f" (Base64.parse_standard "Zg==") (fun b1 ->
+          expect_ok "fo" (Base64.parse_standard "Zm8=") (fun b2 ->
+            expect_ok "foo" (Base64.parse_standard "Zm9v") (fun b3 ->
+              expect_ok "foob" (Base64.parse_standard "Zm9vYg==") (fun b4 ->
+                expect_ok "fooba" (Base64.parse_standard "Zm9vYmE=") (fun b5 ->
+                  expect_ok "foobar" (Base64.parse_standard "Zm9vYmFy") (fun b6 ->
+                    Test.all [
+                      Test.equal 0 (Base64.decoded_byte_length b0),
+                      Test.equal 1 (Base64.decoded_byte_length b1),
+                      Test.equal 2 (Base64.decoded_byte_length b2),
+                      Test.equal 3 (Base64.decoded_byte_length b3),
+                      Test.equal 4 (Base64.decoded_byte_length b4),
+                      Test.equal 5 (Base64.decoded_byte_length b5),
+                      Test.equal 6 (Base64.decoded_byte_length b6),
+                      Test.equal Base64.Standard (Base64.variant b3),
+                      Test.equal "Zm9v" (Base64.value b3),
+                      Test.equal "Zm9v" (display b3),
+                      Test.equal "Base64(Standard, \"Zm9v\")" (show b3),
+                    ]
+                  )
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+  Test.test
+    "Base64.parse_url_safe accepts padded and unpadded inputs and distinguishes variants"
+    (fun () ->
+      expect_ok "std_same" (Base64.parse_standard "Zm9v") (fun std_v ->
+        expect_ok "url_same" (Base64.parse_url_safe "Zm9v") (fun url_v ->
+          expect_ok "unpad1" (Base64.parse_url_safe "_w") (fun u1 ->
+            expect_ok "pad1" (Base64.parse_url_safe "_w==") (fun u1p ->
+              expect_ok "unpad2" (Base64.parse_url_safe "__8") (fun u2 ->
+                expect_ok "alpha" (Base64.parse_url_safe "-__-") (fun u3 ->
+                  Test.all [
+                    Test.equal Base64.UrlSafe (Base64.variant url_v),
+                    Test.is_true "distinct variants" (std_v != url_v),
+                    Test.equal LT (compare std_v url_v),
+                    Test.equal LT (compare Base64.Standard Base64.UrlSafe),
+                    Test.equal (hash url_v) (hash url_v),
+                    Test.equal "Base64(UrlSafe, \"Zm9v\")" (show url_v),
+                    Test.equal 1 (Base64.decoded_byte_length u1),
+                    Test.equal 1 (Base64.decoded_byte_length u1p),
+                    Test.equal 2 (Base64.decoded_byte_length u2),
+                    Test.equal 3 (Base64.decoded_byte_length u3),
+                  ]
+                )
+              )
+            )
+          )
+        )
+      )
+    ),
+]
+
+base64_invalid_tests : List Test.Test
+let base64_invalid_tests = [
+  Test.test "Base64 rejects non-canonical trailing bits (RFC 4648 section 3.5)" (fun () ->
+    Test.all [
+      Test.equal (Err (InvalidBase64 "Zh==")) (Base64.parse_standard "Zh=="),
+      Test.equal (Err (InvalidBase64 "/x==")) (Base64.parse_standard "/x=="),
+      Test.equal (Err (InvalidBase64 "Zm9=")) (Base64.parse_standard "Zm9="),
+      Test.equal (Err (InvalidBase64 "//9=")) (Base64.parse_standard "//9="),
+      Test.equal (Err (InvalidBase64 "//+=")) (Base64.parse_standard "//+="),
+      Test.equal (Err (InvalidBase64 "///=")) (Base64.parse_standard "///="),
+      Test.equal (Err (InvalidBase64 "Zh")) (Base64.parse_url_safe "Zh"),
+      Test.equal (Err (InvalidBase64 "Zh==")) (Base64.parse_url_safe "Zh=="),
+      Test.equal (Err (InvalidBase64 "Zm9")) (Base64.parse_url_safe "Zm9"),
+      Test.equal (Err (InvalidBase64 "__-")) (Base64.parse_url_safe "__-"),
+      Test.equal (Err (InvalidBase64 "___=")) (Base64.parse_url_safe "___="),
+    ]
+  ),
+  Test.test
+    "Base64 rejects bad padding, invalid lengths, wrong alphabets, and whitespace"
+    (fun () ->
+      Test.all [
+        Test.equal (Err (InvalidBase64 "Zg")) (Base64.parse_standard "Zg"),
+        Test.equal (Err (InvalidBase64 "Zm8")) (Base64.parse_standard "Zm8"),
+        Test.equal (Err (InvalidBase64 "A===")) (Base64.parse_standard "A==="),
+        Test.equal (Err (InvalidBase64 "====")) (Base64.parse_standard "===="),
+        Test.equal (Err (InvalidBase64 "==")) (Base64.parse_standard "=="),
+        Test.equal (Err (InvalidBase64 "=")) (Base64.parse_standard "="),
+        Test.equal (Err (InvalidBase64 "Zg=")) (Base64.parse_standard "Zg="),
+        Test.equal (Err (InvalidBase64 "Zm8==")) (Base64.parse_standard "Zm8=="),
+        Test.equal (Err (InvalidBase64 "Zm=v")) (Base64.parse_standard "Zm=v"),
+        Test.equal (Err (InvalidBase64 "-__-")) (Base64.parse_standard "-__-"),
+        Test.equal (Err (InvalidBase64 "Zm9v\n")) (Base64.parse_standard "Zm9v\n"),
+        Test.equal (Err (InvalidBase64 "A")) (Base64.parse_url_safe "A"),
+        Test.equal (Err (InvalidBase64 "AAAAA")) (Base64.parse_url_safe "AAAAA"),
+        Test.equal (Err (InvalidBase64 "Zg=")) (Base64.parse_url_safe "Zg="),
+        Test.equal (Err (InvalidBase64 "Zm8==")) (Base64.parse_url_safe "Zm8=="),
+        Test.equal (Err (InvalidBase64 "Zm9v=")) (Base64.parse_url_safe "Zm9v="),
+        Test.equal (Err (InvalidBase64 "+//+")) (Base64.parse_url_safe "+//+"),
+      ]
+    ),
+  Test.test
+    "Base64.json round-trips standard Base64 and rejects URL-safe or invalid inputs"
+    (fun () ->
+      expect_ok "std" (Base64.parse_standard "SGVsbG8=") (fun b ->
+        expect_ok "empty" (Base64.parse_standard "") (fun empty ->
+          Test.all [
+            Test.equal (Ok b) (roundtrip_json Base64.json b),
+            Test.equal (Ok empty) (roundtrip_json Base64.json empty),
+            Test.is_true "rejects unpadded" (is_schema_err (decode_json_str Base64.json "\"Zg\"")),
+            Test.is_true
+              "rejects non-canonical"
+              (is_schema_err (decode_json_str Base64.json "\"Zh==\"")),
+          ]
+        )
+      )
+    ),
+]
+
+// --- Unit tests: Username ---
+
+username_tests : List Test.Test
+let username_tests = [
+  Test.test
+    "Username.parse canonicalizes case and accepts valid boundaries and separators"
+    (fun () ->
+      let max_user = "a" ++ String.repeat 31 "9"
+      expect_ok "ada" (Username.parse "Ada_Lovelace-1") (fun ada ->
+        expect_ok "min3" (Username.parse "a_1") (fun min3 ->
+          expect_ok "max32" (Username.parse max_user) (fun max32 ->
+            expect_ok "prefixed" (Username.parse "admin1") (fun admin1 ->
+              Test.all [
+                Test.equal "ada_lovelace-1" (Username.value ada),
+                Test.equal "ada_lovelace-1" (display ada),
+                Test.equal "Username(\"ada_lovelace-1\")" (show ada),
+                Test.equal (Ok ada) (Username.parse "ada_lovelace-1"),
+                Test.equal (hash ada) (hash ada),
+                Test.equal LT (compare min3 ada),
+                Test.equal 32 (String.length (Username.value max32)),
+                Test.equal "admin1" (Username.value admin1),
+              ]
+            )
+          )
+        )
+      )
+    ),
+  Test.test
+    "Username.parse rejects bad lengths, boundaries, consecutive separators, and invalid chars"
+    (fun () ->
+      let over32 = "a" ++ String.repeat 32 "b"
+      Test.all [
+        Test.equal (Err (InvalidUsername "")) (Username.parse ""),
+        Test.equal (Err (InvalidUsername "ab")) (Username.parse "ab"),
+        Test.equal (Err (InvalidUsername over32)) (Username.parse over32),
+        Test.equal (Err (InvalidUsername "1abc")) (Username.parse "1abc"),
+        Test.equal (Err (InvalidUsername "_abc")) (Username.parse "_abc"),
+        Test.equal (Err (InvalidUsername "-abc")) (Username.parse "-abc"),
+        Test.equal (Err (InvalidUsername "abc_")) (Username.parse "abc_"),
+        Test.equal (Err (InvalidUsername "abc-")) (Username.parse "abc-"),
+        Test.equal (Err (InvalidUsername "foo--bar")) (Username.parse "foo--bar"),
+        Test.equal (Err (InvalidUsername "foo__bar")) (Username.parse "foo__bar"),
+        Test.equal (Err (InvalidUsername "foo-_bar")) (Username.parse "foo-_bar"),
+        Test.equal (Err (InvalidUsername "foo_-bar")) (Username.parse "foo_-bar"),
+        Test.equal (Err (InvalidUsername "foo.bar")) (Username.parse "foo.bar"),
+        Test.equal (Err (InvalidUsername "foo bar")) (Username.parse "foo bar"),
+        Test.equal (Err (InvalidUsername "üser")) (Username.parse "üser"),
+      ]
+    ),
+  Test.test "Username.parse rejects all reserved system names case-insensitively" (fun () ->
+    Test.all [
+      Test.equal (Err (InvalidUsername "admin")) (Username.parse "admin"),
+      Test.equal (Err (InvalidUsername "ADMIN")) (Username.parse "ADMIN"),
+      Test.equal (Err (InvalidUsername "root")) (Username.parse "root"),
+      Test.equal (Err (InvalidUsername "Root")) (Username.parse "Root"),
+      Test.equal (Err (InvalidUsername "system")) (Username.parse "system"),
+      Test.equal (Err (InvalidUsername "System")) (Username.parse "System"),
+      Test.equal (Err (InvalidUsername "support")) (Username.parse "support"),
+      Test.equal (Err (InvalidUsername "SUPPORT")) (Username.parse "SUPPORT"),
+      Test.equal (Err (InvalidUsername "null")) (Username.parse "null"),
+      Test.equal (Err (InvalidUsername "Null")) (Username.parse "Null"),
+      Test.equal (Err (InvalidUsername "undefined")) (Username.parse "undefined"),
+      Test.equal (Err (InvalidUsername "UNDEFINED")) (Username.parse "UNDEFINED"),
+    ]
+  ),
+  Test.test
+    "Username.json round-trips, normalizes case, and rejects reserved or invalid strings"
+    (fun () ->
+      expect_ok "u" (Username.parse "grace_hopper") (fun u ->
+        Test.all [
+          Test.equal (Ok u) (roundtrip_json Username.json u),
+          Test.equal (Ok u) (decode_json_str Username.json "\"Grace_Hopper\""),
+          Test.is_true
+            "rejects reserved"
+            (is_schema_err (decode_json_str Username.json "\"Admin\"")),
+          Test.is_true "rejects short" (is_schema_err (decode_json_str Username.json "\"ab\"")),
+        ]
+      )
+    ),
+]
+
+// --- Index & Root module smoke tests ---
+
+type alias RootReexportBundle = {
+  color : Result Color.ColorError Flint.Color
+  date : Result Calendar.CalendarError Flint.CivilDate
+  time : Result Calendar.CalendarError Flint.CivilTime
+  range : Result Calendar.CalendarError Flint.DateRange
+  qty : Result Units.UnitError (Flint.Quantity Length.Length)
+  temp : Result Units.UnitError Flint.Temperature
+  delta : Result Units.UnitError Flint.TemperatureDelta
+  currency : Flint.Currency
+  money : Flint.Money
+  semver : Result Semver.SemverError Flint.Semver
+  vrange : Result Semver.SemverError Flint.VersionRange
+  coord : Result Geo.GeoError Flint.Coord
+  bbox : Result Geo.GeoError Flint.BoundingBox
+  redir : Result Safe.SafeError Flint.SafeRedirectPath
+  fname : Result Safe.SafeError Flint.SafeFilename
+  csp : Flint.Csp
+  hsts : Result Safe.SafeError Flint.Hsts
+  verr : Flint.ValidationError
+}
+
+check_root_bundle : RootReexportBundle -> Test.Assertion
+let check_root_bundle b =
+  Test.all [
+    Test.equal "0.1.0" Flint.version,
+    Test.is_true "color ok" (Result.is_ok b.color),
+    Test.is_true "date ok" (Result.is_ok b.date),
+    Test.is_true "time ok" (Result.is_ok b.time),
+    Test.is_true "range ok" (Result.is_ok b.range),
+    Test.is_true "qty ok" (Result.is_ok b.qty),
+    Test.is_true "temp ok" (Result.is_ok b.temp),
+    Test.is_true "delta ok" (Result.is_ok b.delta),
+    Test.equal "USD" (Money.currency_code b.currency),
+    Test.equal "USD" (Money.currency_code (Money.money_currency b.money)),
+    Test.is_true "semver ok" (Result.is_ok b.semver),
+    Test.is_true "vrange ok" (Result.is_ok b.vrange),
+    Test.is_true "coord ok" (Result.is_ok b.coord),
+    Test.is_true "box ok" (Result.is_ok b.bbox),
+    Test.is_true "redir ok" (Result.is_ok b.redir),
+    Test.is_true "fname ok" (Result.is_ok b.fname),
+    Test.equal "" (Safe.csp_to_header b.csp),
+    Test.is_true "hsts ok" (Result.is_ok b.hsts),
+    Test.equal (InvalidSlug "") b.verr,
+  ]
+
+type alias ValidateReexportBundle = {
+  email : Result Validate.ValidationError Validate.Email
+  uuid : Result Validate.ValidationError Validate.Uuid
+  uvar : Validate.UuidVariant
+  iban : Result Validate.ValidationError Validate.Iban
+  card : Result Validate.ValidationError Validate.CardNumber
+  net : Validate.CardNetwork
+  isbn : Result Validate.ValidationError Validate.Isbn
+  ifmt : Validate.IsbnFormat
+  slug : Result Validate.ValidationError Validate.Slug
+  phone : Result Validate.ValidationError Validate.E164
+  hex : Result Validate.ValidationError Validate.Hex
+  b64 : Result Validate.ValidationError Validate.Base64
+  bvar : Validate.Base64Variant
+  user : Result Validate.ValidationError Validate.Username
+}
+
+check_validate_bundle : ValidateReexportBundle -> Test.Assertion
+let check_validate_bundle b =
+  Test.all [
+    Test.is_true "email ok" (Result.is_ok b.email),
+    Test.is_true "uuid ok" (Result.is_ok b.uuid),
+    Test.equal Uuid.Rfc4122 b.uvar,
+    Test.is_true "iban ok" (Result.is_ok b.iban),
+    Test.is_true "card ok" (Result.is_ok b.card),
+    Test.equal CardNumber.Visa b.net,
+    Test.is_true "isbn ok" (Result.is_ok b.isbn),
+    Test.equal Isbn.Isbn13 b.ifmt,
+    Test.is_true "slug ok" (Result.is_ok b.slug),
+    Test.is_true "phone ok" (Result.is_ok b.phone),
+    Test.is_true "hex ok" (Result.is_ok b.hex),
+    Test.is_true "b64 ok" (Result.is_ok b.b64),
+    Test.equal Base64.Standard b.bvar,
+    Test.is_true "user ok" (Result.is_ok b.user),
+  ]
+
+smoke_tests : List Test.Test
+let smoke_tests = [
+  Test.test "Flint root module exports version and primary domain types" (fun () ->
+    let pt = Geo.coord 51.5 (-0.1)
+    let radius = Result.with_default Units.zero (Length.kilometers 1.0)
+    check_root_bundle {
+      color = Color.from_hex "#112233"
+      date = Calendar.parse_iso_date "2026-07-04"
+      time = Calendar.parse_iso_time "12:30:00"
+      range = Calendar.parse_iso_range "2026-07-01/2026-07-04"
+      qty = Length.meters 10.0
+      temp = Temperature.celsius 20.0
+      delta = Temperature.delta_celsius 5.0
+      currency = Money.usd
+      money = Money.from_minor Money.usd 500
+      semver = Semver.parse "1.2.3"
+      vrange = Semver.parse_range "^1.0.0"
+      coord = pt
+      bbox = Result.bind (Geo.bounding_box radius) pt
+      redir = Safe.parse_redirect_path "/home"
+      fname = Safe.parse_filename "report.pdf"
+      csp = Safe.csp_empty
+      hsts = Safe.hsts 31536000 true false
+      verr = Flint.InvalidSlug ""
+    }
+  ),
+  Test.test "Flint.Validate index module re-exports all 10 identifier types and enums" (fun () ->
+    check_validate_bundle {
+      email = Email.parse "a@example.com"
+      uuid = Uuid.parse "550e8400-e29b-41d4-a716-446655440000"
+      uvar = Validate.Rfc4122
+      iban = Iban.parse "DE89 3704 0044 0532 0130 00"
+      card = CardNumber.parse "4242 4242 4242 4242"
+      net = Validate.Visa
+      isbn = Isbn.parse "978-0-306-40615-7"
+      ifmt = Validate.Isbn13
+      slug = Slug.parse "hello-world"
+      phone = E164.parse "+14155552671"
+      hex = Hex.parse "deadbeef"
+      b64 = Base64.parse_standard "Zm9v"
+      bvar = Validate.Standard
+      user = Username.parse "ada_lovelace"
+    }
+  ),
+]
+
+// --- Property-based tests ---
+
+corrupt_last_data_char : String -> String -> String
+let corrupt_last_data_char table encoded =
+  let pad_len =
+    if String.ends_with "==" encoded then 2 else if String.ends_with "=" encoded then 1 else 0
+  let data_len = String.length encoded - pad_len
+  let prefix = String.slice 0 (data_len - 1) encoded
+  let last_ch = String.slice (data_len - 1) data_len encoded
+  let pad = String.slice data_len (String.length encoded) encoded
+  let idx = Option.with_default 0 (String.index_of last_ch table)
+  // Valid trailing chars always have low bit 0 (mod 16 == 0 or mod 4 == 0), so idx + 1 has low bit 1.
+  let bad_ch = b64_char table (idx + 1)
+  prefix ++ bad_ch ++ pad
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "Slug round-trips parse/value, from_text idempotence, and JSON"
+    gen_valid_slug
+    (fun raw ->
+      expect_ok "gen_slug" (Slug.parse raw) (fun s ->
+        Test.all [
+          Test.equal raw (Slug.value s),
+          Test.equal (Ok s) (Slug.parse (Slug.value s)),
+          Test.equal (Ok s) (Slug.from_text (Slug.value s)),
+          Test.equal (Ok s) (roundtrip_json Slug.json s),
+        ]
+      )
+    ),
+  Test.property
+    "E164 round-trips strict/lenient parsing, preserves digits invariant, and round-trips JSON"
+    gen_valid_e164_digits
+    (fun digit_str ->
+      let canonical = "+" ++ digit_str
+      let formatted =
+        "+"
+          ++ String.slice 0 1 digit_str
+          ++ " ("
+          ++ String.slice 1 4 digit_str
+          ++ ") "
+          ++ String.slice 4 7 digit_str
+          ++ "-"
+          ++ String.slice 7 (String.length digit_str) digit_str
+      expect_ok "gen_e164" (E164.parse canonical) (fun phone ->
+        Test.all [
+          Test.equal canonical (E164.value phone),
+          Test.equal digit_str (E164.digits phone),
+          Test.equal ("+" ++ E164.digits phone) (E164.value phone),
+          Test.equal (Ok phone) (E164.parse (E164.value phone)),
+          Test.equal (Ok phone) (E164.parse_lenient formatted),
+          Test.equal (Ok phone) (roundtrip_json E164.json phone),
+        ]
+      )
+    ),
+  Test.property
+    "Hex canonicalizes lowercase, agrees across parse/parse_bytes/byte_length, and round-trips JSON"
+    gen_valid_hex
+    (fun raw ->
+      expect_ok "gen_hex" (Hex.parse raw) (fun h ->
+        let expected_even = String.length raw % 2 == 0
+        let expected_bytes = if expected_even then Some (String.length raw / 2) else None
+        Test.all [
+          Test.equal (String.to_lower raw) (Hex.value h),
+          Test.equal ("0x" ++ Hex.value h) (Hex.with_prefix h),
+          Test.equal expected_even (Hex.is_even_length h),
+          Test.equal expected_bytes (Hex.byte_length h),
+          Test.equal expected_even (Result.is_ok (Hex.parse_bytes raw)),
+          Test.equal (Ok h) (Hex.parse (Hex.value h)),
+          Test.equal (Ok h) (roundtrip_json Hex.json h),
+        ]
+      )
+    ),
+  Test.property
+    "Base64 accepts canonical Standard/UrlSafe encodings, computes exact decoded_byte_length, and rejects non-zero trailing bits"
+    gen_bytes
+    (fun bytes ->
+      let n = List.length bytes
+      let std_str = encode_b64_chunks std_b64_table true bytes
+      let url_pad_str = encode_b64_chunks url_b64_table true bytes
+      let url_raw_str = encode_b64_chunks url_b64_table false bytes
+      expect_ok "std" (Base64.parse_standard std_str) (fun std_b ->
+        expect_ok "url_pad" (Base64.parse_url_safe url_pad_str) (fun url_p ->
+          expect_ok "url_raw" (Base64.parse_url_safe url_raw_str) (fun url_r ->
+            let trailing_check =
+              if n % 3 == 0 then
+                Test.is_true "multiple of 3 has no unused bits" true
+              else
+                Test.all [
+                  Test.is_true
+                    "std rejects non-zero trailing bit"
+                    (is_invalid_base64
+                      (Base64.parse_standard (corrupt_last_data_char std_b64_table std_str))),
+                  Test.is_true
+                    "url padded rejects non-zero trailing bit"
+                    (is_invalid_base64
+                      (Base64.parse_url_safe (corrupt_last_data_char url_b64_table url_pad_str))),
+                  Test.is_true
+                    "url unpadded rejects non-zero trailing bit"
+                    (is_invalid_base64
+                      (Base64.parse_url_safe (corrupt_last_data_char url_b64_table url_raw_str))),
+                ]
+            Test.all [
+              Test.equal n (Base64.decoded_byte_length std_b),
+              Test.equal n (Base64.decoded_byte_length url_p),
+              Test.equal n (Base64.decoded_byte_length url_r),
+              Test.equal (Ok std_b) (Base64.parse_standard (Base64.value std_b)),
+              Test.equal (Ok url_r) (Base64.parse_url_safe (Base64.value url_r)),
+              Test.equal (Ok std_b) (roundtrip_json Base64.json std_b),
+              trailing_check,
+            ]
+          )
+        )
+      )
+    ),
+  Test.property
+    "Username canonicalizes lowercase, round-trips parse/value, and round-trips JSON"
+    gen_valid_username
+    (fun raw ->
+      expect_ok "gen_user" (Username.parse raw) (fun u ->
+        Test.all [
+          Test.equal (String.to_lower raw) (Username.value u),
+          Test.equal (Ok u) (Username.parse (Username.value u)),
+          Test.equal (Ok u) (Username.parse (String.to_upper (Username.value u))),
+          Test.equal (Ok u) (roundtrip_json Username.json u),
+        ]
+      )
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "slug" slug_tests,
+  Test.group "e164" e164_tests,
+  Test.group "hex" hex_tests,
+  Test.group "base64 valid" base64_valid_tests,
+  Test.group "base64 invalid and json" base64_invalid_tests,
+  Test.group "username" username_tests,
+  Test.group "index and root smoke" smoke_tests,
+  Test.group "properties" property_tests,
+]

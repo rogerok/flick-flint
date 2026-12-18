@@ -1,0 +1,164 @@
+/// Validated lowercase hexadecimal strings (`Hex`) with strict raw parsing
+/// (`parse`), byte-aligned even-length parsing (`parse_bytes`), byte-length
+/// inspection, and `"0x"` prefix formatting.
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let digest = Hex.parse_bytes "DEADBEEF"
+/// let prefixed = Result.map Hex.with_prefix digest
+/// ```
+module Flint.Validate.Hex exposing (
+  Hex,
+  byte_length,
+  is_even_length,
+  json,
+  parse,
+  parse_bytes,
+  value,
+  with_prefix,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+min_hex_length : Int
+let min_hex_length = 1
+
+hex_digits_per_byte : Int
+let hex_digits_per_byte = 2
+
+hex_prefix : String
+let hex_prefix = "0x"
+
+/// A validated non-empty hexadecimal string stored in canonical lowercase
+/// ASCII (`[0-9a-f]+`) without a `"0x"` prefix.
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let hex = Hex.parse "CAFEBABE"
+/// ```
+opaque type Hex = Hex String
+
+instance Eq Hex =
+  let eq (Hex a) (Hex b) = a == b
+
+instance Ord Hex =
+  let compare (Hex a) (Hex b) = compare a b
+
+instance Hash Hex =
+  let hash (Hex a) = hash a
+
+instance Show Hex =
+  let show (Hex a) = "Hex(" ++ show a ++ ")"
+
+instance Display Hex =
+  let display (Hex a) = a
+
+is_valid_hex : String -> Bool
+let is_valid_hex raw =
+  String.length raw >= min_hex_length && List.all Ascii.is_hex_digit (String.chars raw)
+
+/// Parses a non-empty raw ASCII hexadecimal string (`[0-9a-fA-F]+`),
+/// canonicalizing letters to lowercase.
+///
+/// Accepts both even-length and odd-length hexadecimal strings, and rejects
+/// empty strings, `"0x"` prefixes, whitespace, and non-hex characters with
+/// `InvalidHex`. Use `parse_bytes` when byte alignment (even length) is
+/// required.
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let ok = Hex.parse "0fA"
+/// let bad = Hex.parse "0x0fa"
+/// ```
+parse : String -> Result ValidationError Hex
+let parse raw = if is_valid_hex raw then Ok (Hex (String.to_lower raw)) else Err (InvalidHex raw)
+
+/// Parses a non-empty, even-length (byte-aligned) raw ASCII hexadecimal string,
+/// canonicalizing letters to lowercase.
+///
+/// Rejects empty strings, odd-length strings, `"0x"` prefixes, and non-hex
+/// characters with `InvalidHex`.
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let ok = Hex.parse_bytes "DEADBEEF"
+/// let odd = Hex.parse_bytes "ABC"
+/// ```
+parse_bytes : String -> Result ValidationError Hex
+let parse_bytes raw =
+  if is_valid_hex raw && String.length raw % hex_digits_per_byte == 0 then
+    Ok (Hex (String.to_lower raw))
+  else
+    Err (InvalidHex raw)
+
+/// Returns the canonical lowercase raw hexadecimal string (without `"0x"`).
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let raw = Result.map Hex.value (Hex.parse "BEEF")
+/// ```
+value : Hex -> String
+let value (Hex s) = s
+
+/// Returns `true` when the hexadecimal string has an even number of digits and
+/// therefore encodes a whole number of octets.
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let even = Result.map Hex.is_even_length (Hex.parse "deadbeef")
+/// let odd = Result.map Hex.is_even_length (Hex.parse "abc")
+/// ```
+is_even_length : Hex -> Bool
+let is_even_length (Hex s) = String.length s % hex_digits_per_byte == 0
+
+/// Returns `Some (length / 2)` when the hexadecimal string has even length, or
+/// `None` when it has an odd number of digits.
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let bytes = Result.map Hex.byte_length (Hex.parse_bytes "deadbeef")
+/// let odd = Result.map Hex.byte_length (Hex.parse "abc")
+/// ```
+byte_length : Hex -> Option Int
+let byte_length (Hex s) =
+  let len = String.length s
+  if len % hex_digits_per_byte == 0 then Some (len / hex_digits_per_byte) else None
+
+/// Formats the canonical lowercase hexadecimal string with a `"0x"` prefix.
+///
+/// ```flick
+/// import Flint.Validate.Hex as Hex
+///
+/// let prefixed = Result.map Hex.with_prefix (Hex.parse "DEAF")
+/// ```
+with_prefix : Hex -> String
+let with_prefix (Hex s) = hex_prefix ++ s
+
+/// Canonical JSON codec encoding and decoding a `Hex` as a JSON string
+/// validated via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Hex as Hex
+///
+/// let encoded = Hex.parse "deadbeef" |> Result.map (Codec.encode_result Hex.json)
+/// ```
+json : PureCodec Json Hex
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok hex -> Ok hex
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

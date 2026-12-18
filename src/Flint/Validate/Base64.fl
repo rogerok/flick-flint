@@ -1,0 +1,298 @@
+/// Validated canonical Base64 strings (`Base64`) conforming to RFC 4648 §4
+/// (`Standard`) and §5 (`UrlSafe`), including strict padding checks, canonical
+/// zero-trailing-bit verification (RFC 4648 §3.5), and exact decoded byte
+/// length calculation.
+///
+/// Both `parse_standard` and `parse_url_safe` accept the empty string `""` as
+/// the valid canonical 0-byte encoding.
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let std_b64 = Base64.parse_standard "Zm9vYg=="
+/// let url_b64 = Base64.parse_url_safe "Zm9vYg"
+/// let size = Result.map Base64.decoded_byte_length std_b64
+/// ```
+module Flint.Validate.Base64 exposing (
+  Base64,
+  Base64Variant(..),
+  decoded_byte_length,
+  json,
+  parse_standard,
+  parse_url_safe,
+  value,
+  variant,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+base64_quantum_chars : Int
+let base64_quantum_chars = 4
+
+base64_quantum_bytes : Int
+let base64_quantum_bytes = 3
+
+base64_rem_two : Int
+let base64_rem_two = 2
+
+base64_rem_three : Int
+let base64_rem_three = 3
+
+pad_len_one : Int
+let pad_len_one = 1
+
+pad_len_two : Int
+let pad_len_two = 2
+
+trailing_mask_rem_two : Int
+let trailing_mask_rem_two = 0x0F
+
+trailing_mask_rem_three : Int
+let trailing_mask_rem_three = 0x03
+
+ascii_digit_0 : Int
+let ascii_digit_0 = 48
+
+ascii_digit_9 : Int
+let ascii_digit_9 = 57
+
+ascii_upper_a : Int
+let ascii_upper_a = 65
+
+ascii_upper_z : Int
+let ascii_upper_z = 90
+
+ascii_lower_a : Int
+let ascii_lower_a = 97
+
+ascii_lower_z : Int
+let ascii_lower_z = 122
+
+lower_sextet_offset : Int
+let lower_sextet_offset = 26
+
+digit_sextet_offset : Int
+let digit_sextet_offset = 52
+
+sextet_index_62 : Int
+let sextet_index_62 = 62
+
+sextet_index_63 : Int
+let sextet_index_63 = 63
+
+/// Identifies the RFC 4648 alphabet and padding rules used by a `Base64` value.
+///
+/// - `Standard`: RFC 4648 §4 (`[A-Za-z0-9+/]` with mandatory `=`/`==` padding)
+/// - `UrlSafe`: RFC 4648 §5 (`[A-Za-z0-9-_]` with optional `=`/`==` padding)
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let v = Base64.UrlSafe
+/// ```
+type Base64Variant = Standard | UrlSafe
+  deriving Eq, Ord, Hash, Show
+
+type alias Base64Fields = { text : String; variant : Base64Variant }
+
+/// A validated RFC 4648 Base64 string tagged with its `Base64Variant`.
+///
+/// Equality, ordering, and hashing take both `variant` and `value` into account
+/// so `Standard` and `UrlSafe` values with identical text remain distinct.
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let payload = Base64.parse_standard "SGVsbG8="
+/// ```
+opaque type Base64 = Base64 Base64Fields
+
+compare_base64 : Base64 -> Base64 -> Ordering
+let compare_base64 (Base64 a) (Base64 b) =
+  match compare a.variant b.variant with
+  | EQ -> compare a.text b.text
+  | ord -> ord
+
+instance Eq Base64 =
+  let eq (Base64 a) (Base64 b) = a.variant == b.variant && a.text == b.text
+
+instance Ord Base64 =
+  let compare a b = compare_base64 a b
+
+instance Hash Base64 =
+  let hash (Base64 b) = hash (show b.variant ++ ":" ++ b.text)
+
+instance Show Base64 =
+  let show (Base64 b) = "Base64(" ++ show b.variant ++ ", " ++ show b.text ++ ")"
+
+instance Display Base64 =
+  let display (Base64 b) = b.text
+
+extra_sextet_value : Base64Variant -> String -> Option Int
+let extra_sextet_value var ch =
+  match var with
+  | Standard ->
+    if ch == "+" then Some sextet_index_62 else if ch == "/" then Some sextet_index_63 else None
+  | UrlSafe ->
+    if ch == "-" then Some sextet_index_62 else if ch == "_" then Some sextet_index_63 else None
+
+alnum_sextet_value : Int -> Option Int
+let alnum_sextet_value cp =
+  if cp >= ascii_upper_a && cp <= ascii_upper_z then
+    Some (cp - ascii_upper_a)
+  else if cp >= ascii_lower_a && cp <= ascii_lower_z then
+    Some (cp - ascii_lower_a + lower_sextet_offset)
+  else if cp >= ascii_digit_0 && cp <= ascii_digit_9 then
+    Some (cp - ascii_digit_0 + digit_sextet_offset)
+  else
+    None
+
+sextet_value : Base64Variant -> String -> Option Int
+let sextet_value var ch =
+  let Some cp = Ascii.code_point ch else None
+  match alnum_sextet_value cp with
+  | Some v -> Some v
+  | None -> extra_sextet_value var ch
+
+trailing_pad_count : String -> Int
+let trailing_pad_count raw =
+  if String.ends_with "==" raw then
+    pad_len_two
+  else if String.ends_with "=" raw then
+    pad_len_one
+  else
+    0
+
+is_valid_padding : Base64Variant -> Int -> Int -> Bool
+let is_valid_padding var rem pad_len =
+  if rem == 0 then
+    pad_len == 0
+  else if rem == base64_rem_two then
+    pad_len == pad_len_two || (var == UrlSafe && pad_len == 0)
+  else if rem == base64_rem_three then
+    pad_len == pad_len_one || (var == UrlSafe && pad_len == 0)
+  else
+    false
+
+has_canonical_trailing_bits : Int -> Option Int -> Bool
+let has_canonical_trailing_bits rem last_sextet =
+  if rem == 0 then
+    true
+  else
+    match last_sextet with
+    | None -> false
+    | Some v ->
+      if rem == base64_rem_two then
+        Int.bit_and v trailing_mask_rem_two == 0
+      else if rem == base64_rem_three then
+        Int.bit_and v trailing_mask_rem_three == 0
+      else
+        false
+
+parse_variant : Base64Variant -> String -> Result ValidationError Base64
+let parse_variant var raw =
+  if raw == "" then
+    Ok (Base64 { text = ""; variant = var })
+  else
+    let pad_len = trailing_pad_count raw
+    let data = String.slice 0 (String.length raw - pad_len) raw
+    let data_len = String.length data
+    let sextets = data |> String.chars |> List.filter_map (sextet_value var)
+    let rem = data_len % base64_quantum_chars
+    let valid =
+      List.length sextets == data_len
+        && is_valid_padding var rem pad_len
+        && has_canonical_trailing_bits rem (List.last sextets)
+    if valid then Ok (Base64 { text = raw; variant = var }) else Err (InvalidBase64 raw)
+
+/// Parses a strictly canonical RFC 4648 §4 standard Base64 string.
+///
+/// Accepts `""` (0 decoded bytes) and non-empty strings over `[A-Za-z0-9+/]`
+/// whose length is a multiple of 4 with `"="` or `"=="` padding permitted only
+/// at the end and all unused trailing bits of the final data character set to
+/// zero (RFC 4648 §3.5). Rejects URL-safe `"-"`/`"_"`, missing or excessive
+/// padding, whitespace, and non-canonical trailing bits with `InvalidBase64`.
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let ok = Base64.parse_standard "Zg=="
+/// let non_canonical = Base64.parse_standard "Zh=="
+/// ```
+parse_standard : String -> Result ValidationError Base64
+let parse_standard = parse_variant Standard
+
+/// Parses a canonical RFC 4648 §5 URL-safe Base64 string (`[A-Za-z0-9-_]`).
+///
+/// Accepts `""` (0 decoded bytes) and either unpadded strings (`len % 4 != 1`)
+/// or properly padded strings (`len % 4 == 0` with `"="` or `"=="` only at the
+/// end), always verifying that unused trailing bits of the final data
+/// character are zero (RFC 4648 §3.5). Rejects standard `"+"`/`"/"`, partial
+/// padding (such as `"Zg="`), `len % 4 == 1`, and non-canonical trailing bits
+/// with `InvalidBase64`.
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let unpadded = Base64.parse_url_safe "Zm9vYg"
+/// let padded = Base64.parse_url_safe "Zm9vYg=="
+/// ```
+parse_url_safe : String -> Result ValidationError Base64
+let parse_url_safe = parse_variant UrlSafe
+
+/// Returns the validated Base64 string as parsed.
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let raw = Result.map Base64.value (Base64.parse_standard "Zm9v")
+/// ```
+value : Base64 -> String
+let value (Base64 b) = b.text
+
+/// Returns the `Base64Variant` (`Standard` or `UrlSafe`) with which this value
+/// was parsed.
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let kind = Result.map Base64.variant (Base64.parse_url_safe "Zm9v")
+/// ```
+variant : Base64 -> Base64Variant
+let variant (Base64 b) = b.variant
+
+/// Returns the exact number of raw bytes encoded by this `Base64` string.
+///
+/// ```flick
+/// import Flint.Validate.Base64 as Base64
+///
+/// let n = Result.map Base64.decoded_byte_length (Base64.parse_standard "Zm9vYg==")
+/// ```
+decoded_byte_length : Base64 -> Int
+let decoded_byte_length (Base64 b) =
+  let data_len = String.length b.text - trailing_pad_count b.text
+  let rem = data_len % base64_quantum_chars
+  let extra = if rem == 0 then 0 else rem - 1
+  (data_len / base64_quantum_chars) * base64_quantum_bytes + extra
+
+/// Canonical JSON codec encoding and decoding a standard RFC 4648 §4 `Base64`
+/// string validated via `parse_standard`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Base64 as Base64
+///
+/// let encoded = Base64.parse_standard "SGVsbG8=" |> Result.map (Codec.encode_result Base64.json)
+/// ```
+json : PureCodec Json Base64
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse_standard raw with
+      | Ok b64 -> Ok b64
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

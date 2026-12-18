@@ -1,0 +1,144 @@
+/// Validated canonical application usernames (`Username`).
+///
+/// ### Policy
+///
+/// A valid username:
+/// - is `3..32` ASCII characters long;
+/// - begins with an ASCII letter (`[A-Za-z]`);
+/// - uses only ASCII letters, digits, hyphens, and underscores (`[A-Za-z0-9_-]`);
+/// - ends with an ASCII letter or digit (`[A-Za-z0-9]`);
+/// - contains no consecutive separator pairs (`"--"`, `"__"`, `"-_"`, `"_-"`);
+/// - is canonicalized to lowercase;
+/// - is not one of the reserved system names (`"admin"`, `"root"`, `"system"`,
+///   `"support"`, `"null"`, `"undefined"`), checked case-insensitively.
+///
+/// ```flick
+/// import Flint.Validate.Username as Username
+///
+/// let handle = Username.parse "Ada_Lovelace-1"
+/// let canonical = Result.map Username.value handle
+/// ```
+module Flint.Validate.Username exposing (
+  Username,
+  json,
+  parse,
+  value,
+)
+
+import Codec
+import Flint.Internal.Ascii as Ascii
+import Flint.Validate.Error exposing (ValidationError(..))
+
+min_username_length : Int
+let min_username_length = 3
+
+max_username_length : Int
+let max_username_length = 32
+
+reserved_usernames : List String
+let reserved_usernames = ["admin", "root", "system", "support", "null", "undefined"]
+
+/// A validated lowercase application username (`3..32` ASCII characters).
+///
+/// ```flick
+/// import Flint.Validate.Username as Username
+///
+/// let user = Username.parse "grace_hopper"
+/// ```
+opaque type Username = Username String
+
+instance Eq Username =
+  let eq (Username a) (Username b) = a == b
+
+instance Ord Username =
+  let compare (Username a) (Username b) = compare a b
+
+instance Hash Username =
+  let hash (Username a) = hash a
+
+instance Show Username =
+  let show (Username a) = "Username(" ++ show a ++ ")"
+
+instance Display Username =
+  let display (Username a) = a
+
+is_username_char : String -> Bool
+let is_username_char ch = Ascii.is_alnum ch || ch == "_" || ch == "-"
+
+has_valid_boundaries : List String -> Bool
+let has_valid_boundaries chars =
+  match (List.head chars, List.last chars) with
+  | (Some first, Some last) -> Ascii.is_alpha first && Ascii.is_alnum last
+  | _ -> false
+
+has_consecutive_separators : String -> Bool
+let has_consecutive_separators text =
+  String.contains "--" text
+    || String.contains "__" text
+    || String.contains "-_" text
+    || String.contains "_-" text
+
+is_valid_shape : String -> Bool
+let is_valid_shape raw =
+  let len = String.length raw
+  let chars = String.chars raw
+  len >= min_username_length
+    && len <= max_username_length
+    && has_valid_boundaries chars
+    && not (has_consecutive_separators raw)
+    && List.all is_username_char chars
+
+/// Parses and canonicalizes an application username.
+///
+/// Enforces length `3..32`, starting letter `[A-Za-z]`, body `[A-Za-z0-9_-]`,
+/// trailing `[A-Za-z0-9]`, no consecutive `"--"`, `"__"`, `"-_"`, or `"_-"`,
+/// lowercases the result, and rejects the reserved system names `"admin"`,
+/// `"root"`, `"system"`, `"support"`, `"null"`, and `"undefined"`
+/// case-insensitively with `InvalidUsername`.
+///
+/// ```flick
+/// import Flint.Validate.Username as Username
+///
+/// let ok = Username.parse "Ada_Lovelace"
+/// let reserved = Username.parse "Admin"
+/// ```
+parse : String -> Result ValidationError Username
+let parse raw =
+  if not (is_valid_shape raw) then
+    Err (InvalidUsername raw)
+  else
+    let canonical = String.to_lower raw
+    if List.contains canonical reserved_usernames then
+      Err (InvalidUsername raw)
+    else
+      Ok (Username canonical)
+
+/// Returns the canonical lowercase username string.
+///
+/// ```flick
+/// import Flint.Validate.Username as Username
+///
+/// let handle = Result.map Username.value (Username.parse "Grace_Hopper")
+/// ```
+value : Username -> String
+let value (Username s) = s
+
+/// Canonical JSON codec encoding and decoding a `Username` as a JSON string
+/// validated via `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Validate.Username as Username
+///
+/// let encoded = Username.parse "grace_hopper" |> Result.map (Codec.encode_result Username.json)
+/// ```
+json : PureCodec Json Username
+let json =
+  Codec.transform_result
+    (fun raw ->
+      match parse raw with
+      | Ok user -> Ok user
+      | Err err -> Err (SchemaError [{ path = "(root)"; message = show err }])
+    )
+    value
+    String.json

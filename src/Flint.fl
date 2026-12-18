@@ -1,0 +1,86 @@
+/// Pure-Flick standard-library companion providing domain-typed utilities
+/// across 10 cohesive domains with zero `foreign` bindings and zero third-party
+/// dependencies beyond Flick `std`.
+///
+/// Import individual domain modules directly with a qualified alias (for
+/// example `import Flint.Color as Color`), or import `Flint` to bring primary
+/// domain types and `version` into scope.
+///
+/// ### Domains
+///
+/// - `Flint.Color` — normalized sRGB + alpha colors, HSL/HSV/CSS, WCAG 2.1 contrast
+/// - `Flint.Calendar` — timezone-free `CivilDate`, `CivilTime`, `DateRange`, ISO weeks, business days
+/// - `Flint.Units` — dimension-tagged SI `Quantity d` and affine `Temperature` / `TemperatureDelta`
+/// - `Flint.Money` — exact `BigDecimal` monetary arithmetic, ISO-4217 currencies, penny-exact allocation
+/// - `Flint.Semver` — strict SemVer 2.0.0 parsing, ordering, and npm/Cargo version ranges
+/// - `Flint.Geo` — WGS-84 coordinates, great-circle distance, bearing, destination, bounding boxes
+/// - `Flint.Safe` — HTML/CSV escaping, open-redirect and filename guards, header sanitization, CSP/HSTS
+/// - `Flint.Text` — slugification, title/sentence casing, whitespace normalization, wrapping, masking
+/// - `Flint.Format` — deterministic number, ordinal, list, duration, and relative-time formatting
+/// - `Flint.Validate` — 10 opaque structured-identifier parsers (`Email`, `Uuid`, `Iban`, `CardNumber`, `Isbn`, `Slug`, `E164`, `Hex`, `Base64`, `Username`)
+///
+/// ```flick
+/// import Flint
+/// import Flint.Calendar as Calendar
+/// import Flint.Color as Color
+/// import Flint.Format as Format
+/// import Flint.Geo as Geo
+/// import Flint.Money as Money
+/// import Flint.Safe as Safe
+/// import Flint.Semver as Semver
+/// import Flint.Text as Text
+/// import Flint.Units.Length as Length
+/// import Flint.Validate.Email as Email
+///
+/// let lib_version = Flint.version
+/// let coral = Color.from_hex "#ff6f61"
+/// let launch = Calendar.parse_iso_date "2026-07-04"
+/// let distance = Length.kilometers 5.0
+/// let price = Money.from_minor Money.usd 1999
+/// let release = Semver.parse "1.2.0"
+/// let london = Geo.coord 51.5074 (-0.1278)
+/// let next_url = Safe.parse_redirect_path "/dashboard"
+/// let title = Text.title_case "pure flick utilities"
+/// let label = Format.ordinal 1
+/// let contact = Email.parse "ada@example.org"
+/// ```
+module Flint exposing (
+  BoundingBox,
+  CivilDate,
+  CivilTime,
+  Color,
+  Coord,
+  Csp,
+  Currency,
+  DateRange,
+  Hsts,
+  Money,
+  Quantity,
+  SafeFilename,
+  SafeRedirectPath,
+  Semver,
+  Temperature,
+  TemperatureDelta,
+  ValidationError(..),
+  VersionRange,
+  version,
+)
+
+import Flint.Calendar exposing (CivilDate, CivilTime, DateRange)
+import Flint.Color exposing (Color)
+import Flint.Geo exposing (BoundingBox, Coord)
+import Flint.Money exposing (Currency, Money)
+import Flint.Safe exposing (Csp, Hsts, SafeFilename, SafeRedirectPath)
+import Flint.Semver exposing (Semver, VersionRange)
+import Flint.Units exposing (Quantity, Temperature, TemperatureDelta)
+import Flint.Validate exposing (ValidationError(..))
+
+/// Semantic version string of the `flick-flint` package (`"0.1.0"`).
+///
+/// ```flick
+/// import Flint
+///
+/// let current = Flint.version
+/// ```
+version : String
+let version = "0.1.0"
