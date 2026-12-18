@@ -1,0 +1,330 @@
+module Flint.TextTest exposing (tests)
+
+import Flint.Internal.Ascii as Ascii
+import Flint.Text as Text
+import Gen
+import Test
+
+is_valid_slug_char : String -> Bool
+let is_valid_slug_char ch = Ascii.is_lower ch || Ascii.is_digit ch || ch == "-"
+
+slug_tests : List Test.Test
+let slug_tests = [
+  Test.test "slugify normalizes basic text and separators" (fun () ->
+    Test.all [
+      Test.equal "" (Text.slugify ""),
+      Test.equal "" (Text.slugify "   ---!!!   "),
+      Test.equal "hello-world" (Text.slugify "Hello, World!"),
+      Test.equal "foo-bar-baz" (Text.slugify "---foo___bar--baz---"),
+      Test.equal "http-2-0-v3-beta" (Text.slugify "HTTP 2.0 / v3_beta"),
+      Test.equal "hello-world" (Text.slugify "hello 世界 world"),
+    ]
+  ),
+  Test.test "slugify transliterates common Latin diacritics and ligatures" (fun () ->
+    Test.all [
+      Test.equal "aaaaaa" (Text.slugify "áàâäãå"),
+      Test.equal "eeee" (Text.slugify "éèêë"),
+      Test.equal "iiii" (Text.slugify "íìîï"),
+      Test.equal "oooooo" (Text.slugify "óòôöõø"),
+      Test.equal "uuuu" (Text.slugify "úùûü"),
+      Test.equal "n-c-ss-ae-oe-yy" (Text.slugify "ñ ç ß æ œ ýÿ"),
+      Test.equal "cafe-creme-brulee" (Text.slugify "  Café & Crème Brûlée!  "),
+      Test.equal "uber-strasse-aeon-oeuvre" (Text.slugify "Über Straße: Æon & Œuvre"),
+      Test.equal "cafe" (Text.slugify "cafe\u{0301}"),
+      Test.equal
+        "aaaaaa-eeee-iiii-oooooo-uuuu-n-c-ae-oe-yy"
+        (Text.slugify "ÁÀÂÄÃÅ ÉÈÊË ÍÌÎÏ ÓÒÔÖÕØ ÚÙÛÜ Ñ Ç Æ Œ ÝŸ"),
+    ]
+  ),
+]
+
+casing_and_whitespace_tests : List Test.Test
+let casing_and_whitespace_tests = [
+  Test.test "title_case capitalizes words while preserving whitespace" (fun () ->
+    Test.all [
+      Test.equal "" (Text.title_case ""),
+      Test.equal "   " (Text.title_case "   "),
+      Test.equal "Hello World" (Text.title_case "hello world"),
+      Test.equal "Hello World" (Text.title_case "HELLO WORLD"),
+      Test.equal "  Foo\t\tBar\nBaz " (Text.title_case "  fOO\t\tbAR\nbAZ "),
+      Test.equal "Don't Stop Believing" (Text.title_case "don't STOP believing"),
+      Test.equal "Café Au Lait" (Text.title_case "café au lait"),
+    ]
+  ),
+  Test.test "sentence_case capitalizes first non-space character" (fun () ->
+    Test.all [
+      Test.equal "" (Text.sentence_case ""),
+      Test.equal "   " (Text.sentence_case "   "),
+      Test.equal "Hello world" (Text.sentence_case "hello WORLD"),
+      Test.equal "Hello world" (Text.sentence_case "HELLO WORLD"),
+      Test.equal "  Hello world" (Text.sentence_case "  hELLO wORLD"),
+      Test.equal "\n\tFoo bar" (Text.sentence_case "\n\tFOO BAR"),
+      Test.equal "École nationale" (Text.sentence_case "éCOLE NATIONALE"),
+    ]
+  ),
+  Test.test "collapse_whitespace trims and collapses runs" (fun () ->
+    Test.all [
+      Test.equal "" (Text.collapse_whitespace ""),
+      Test.equal "" (Text.collapse_whitespace "   \t\r\n  "),
+      Test.equal "hello world" (Text.collapse_whitespace "  hello   \t\n  world  "),
+      Test.equal "a b c" (Text.collapse_whitespace "a\u{A0}b\u{0C}c"),
+      Test.equal "clean" (Text.collapse_whitespace "clean"),
+    ]
+  ),
+  Test.test "normalize_eol converts CRLF and CR to LF" (fun () ->
+    Test.all [
+      Test.equal "" (Text.normalize_eol ""),
+      Test.equal "a\nb\nc\n" (Text.normalize_eol "a\r\nb\rc\n"),
+      Test.equal "\n\n" (Text.normalize_eol "\r\n\r\n"),
+      Test.equal "\n\n" (Text.normalize_eol "\r\r\n"),
+      Test.equal "plain" (Text.normalize_eol "plain"),
+    ]
+  ),
+  Test.test "count_words counts whitespace-separated tokens" (fun () ->
+    Test.all [
+      Test.equal 0 (Text.count_words ""),
+      Test.equal 0 (Text.count_words "   \t\n  "),
+      Test.equal 1 (Text.count_words "hello"),
+      Test.equal 4 (Text.count_words "  one   two\tthree\nfour  "),
+      Test.equal 2 (Text.count_words "don't stop"),
+      Test.equal 2 (Text.count_words "café crème"),
+    ]
+  ),
+]
+
+layout_tests : List Test.Test
+let layout_tests = [
+  Test.test "indent indents non-empty lines" (fun () ->
+    Test.all [
+      Test.equal "" (Text.indent 2 ""),
+      Test.equal "a\nb" (Text.indent 0 "a\nb"),
+      Test.equal "a\nb" (Text.indent (-3) "a\nb"),
+      Test.equal "  a\n  b" (Text.indent 2 "a\nb"),
+      Test.equal "  a\n\n  b" (Text.indent 2 "a\n\nb"),
+      Test.equal "  a\n  b\n" (Text.indent 2 "a\nb\n"),
+      Test.equal "  a\r\n\r\n  b" (Text.indent 2 "a\r\n\r\nb"),
+    ]
+  ),
+  Test.test "dedent removes common leading whitespace across non-blank lines" (fun () ->
+    Test.all [
+      Test.equal "" (Text.dedent ""),
+      Test.equal "   \n  " (Text.dedent "   \n  "),
+      Test.equal "foo\n  bar\n\nbaz" (Text.dedent "    foo\n      bar\n\n    baz"),
+      Test.equal "foo\n\nbar" (Text.dedent "    foo\n  \n    bar"),
+      Test.equal "a\n  b" (Text.dedent "a\n  b"),
+      Test.equal "\tfoo\nbar" (Text.dedent "\t\tfoo\n\tbar"),
+      Test.equal "foo\r\n\r\nbar" (Text.dedent "    foo\r\n\r\n    bar"),
+    ]
+  ),
+  Test.test "wrap word-wraps paragraphs and preserves explicit breaks" (fun () ->
+    Test.all [
+      Test.equal "hello world" (Text.wrap 0 "hello world"),
+      Test.equal "hello world" (Text.wrap (-5) "hello world"),
+      Test.equal "" (Text.wrap 10 ""),
+      Test.equal
+        "the quick\nbrown fox\njumps over\nthe lazy\ndog"
+        (Text.wrap 10 "the quick brown fox jumps over the lazy dog"),
+      Test.equal "hi\nsuperlong\nok" (Text.wrap 5 "hi superlong ok"),
+      Test.equal "first line\n\nsecond\nline here" (Text.wrap 10 "first line\n\nsecond line here"),
+      Test.equal "hello\nworld\n" (Text.wrap 5 "hello\nworld\n"),
+      Test.equal "😀😀\n😀😀 😀" (Text.wrap 4 "😀😀 😀😀 😀"),
+      Test.equal "😀😀\n😀😀\n😀" (Text.wrap 3 "😀😀 😀😀 😀"),
+    ]
+  ),
+]
+
+truncation_tests : List Test.Test
+let truncation_tests = [
+  Test.test "truncate enforces max_len and handles edge cases" (fun () ->
+    Test.all [
+      Test.equal "" (Text.truncate 0 "..." "Hello"),
+      Test.equal "" (Text.truncate (-4) "..." "Hello"),
+      Test.equal "Hello" (Text.truncate 10 "..." "Hello"),
+      Test.equal "Hello" (Text.truncate 5 "..." "Hello"),
+      Test.equal "Hello..." (Text.truncate 8 "..." "Hello, world!"),
+      Test.equal ".." (Text.truncate 2 "..." "Hello"),
+      Test.equal "Hell" (Text.truncate 4 "" "Hello"),
+      Test.equal "😀😁..." (Text.truncate 5 "..." "😀😁😂😃😄😅"),
+    ]
+  ),
+  Test.test "truncate_words prefers word boundaries with safe fallback" (fun () ->
+    Test.all [
+      Test.equal "" (Text.truncate_words 0 "..." "Hello world"),
+      Test.equal "" (Text.truncate_words (-1) "..." "Hello world"),
+      Test.equal "Short" (Text.truncate_words 10 "..." "Short"),
+      Test.equal "The quick..." (Text.truncate_words 12 "..." "The quick brown fox"),
+      Test.equal "The..." (Text.truncate_words 11 "..." "The quick brown fox"),
+      Test.equal "Hello,..." (Text.truncate_words 10 "..." "Hello, world!"),
+      Test.equal "super..." (Text.truncate_words 8 "..." "supercalifragilistic"),
+      Test.equal ".." (Text.truncate_words 2 "..." "Hello world"),
+    ]
+  ),
+  Test.test "truncate_middle keeps both ends within max_len" (fun () ->
+    Test.all [
+      Test.equal "" (Text.truncate_middle 0 "..." "abcdef"),
+      Test.equal "" (Text.truncate_middle (-2) "..." "abcdef"),
+      Test.equal "short" (Text.truncate_middle 10 "..." "short"),
+      Test.equal "abcd...lmno" (Text.truncate_middle 11 "..." "abcdefghijklmno"),
+      Test.equal "abcd...mno" (Text.truncate_middle 10 "..." "abcdefghijklmno"),
+      Test.equal "a..." (Text.truncate_middle 4 "..." "abcdef"),
+      Test.equal "..." (Text.truncate_middle 3 "..." "abcdef"),
+      Test.equal ".." (Text.truncate_middle 2 "..." "abcdef"),
+      Test.equal "😀...😅" (Text.truncate_middle 5 "..." "😀😁😂😃😄😅"),
+    ]
+  ),
+]
+
+masking_and_affix_tests : List Test.Test
+let masking_and_affix_tests = [
+  Test.test "mask_left, mask_right, and mask_middle" (fun () ->
+    Test.all [
+      Test.equal "************4242" (Text.mask_left 4 "*" "4111111111114242"),
+      Test.equal "******" (Text.mask_left 0 "*" "secret"),
+      Test.equal "******" (Text.mask_left (-2) "*" "secret"),
+      Test.equal "1234" (Text.mask_left 10 "*" "1234"),
+      Test.equal "" (Text.mask_left 4 "*" ""),
+      Test.equal "**😂" (Text.mask_left 1 "*" "😀😁😂"),
+      Test.equal "sec******" (Text.mask_right 3 "*" "secret123"),
+      Test.equal "***" (Text.mask_right 0 "*" "abc"),
+      Test.equal "***" (Text.mask_right (-1) "*" "abc"),
+      Test.equal "abc" (Text.mask_right 5 "*" "abc"),
+      Test.equal "41**********4242" (Text.mask_middle 2 4 "*" "4111111111114242"),
+      Test.equal "abcd" (Text.mask_middle 2 2 "*" "abcd"),
+      Test.equal "abcd" (Text.mask_middle 3 3 "*" "abcd"),
+      Test.equal "****" (Text.mask_middle 0 0 "*" "abcd"),
+      Test.equal "ab**" (Text.mask_middle 2 0 "*" "abcd"),
+      Test.equal "**cd" (Text.mask_middle 0 2 "*" "abcd"),
+    ]
+  ),
+  Test.test "mask_email masks local part and falls back safely" (fun () ->
+    Test.all [
+      Test.equal "a****@example.com" (Text.mask_email "alice@example.com"),
+      Test.equal "a*@example.com" (Text.mask_email "ab@example.com"),
+      Test.equal "*@example.com" (Text.mask_email "a@example.com"),
+      Test.equal "n***********" (Text.mask_email "not-an-email"),
+      Test.equal "@***********" (Text.mask_email "@example.com"),
+      Test.equal "a*****" (Text.mask_email "alice@"),
+      Test.equal "a****" (Text.mask_email "a@b@c"),
+      Test.equal "" (Text.mask_email ""),
+    ]
+  ),
+  Test.test "between extracts substring between delimiters" (fun () ->
+    Test.all [
+      Test.equal (Some "world") (Text.between "[" "]" "hello [world]!"),
+      Test.equal (Some "first") (Text.between "[" "]" "a [first] [second]"),
+      Test.equal (Some "") (Text.between "[" "]" "[]"),
+      Test.equal (Some " note ") (Text.between "<!--" "-->" "a <!-- note --> b"),
+      Test.equal (Some "hi") (Text.between "\"" "\"" "say \"hi\" ok"),
+      Test.equal None (Text.between "(" ")" "no parens"),
+      Test.equal None (Text.between "(" ")" "only (open"),
+      Test.equal None (Text.between "(" ")" "reversed ) before ("),
+    ]
+  ),
+  Test.test "ensure_prefix, ensure_suffix, strip_prefix, and strip_suffix" (fun () ->
+    Test.all [
+      Test.equal "https://example.com" (Text.ensure_prefix "https://" "example.com"),
+      Test.equal "https://example.com" (Text.ensure_prefix "https://" "https://example.com"),
+      Test.equal "abc" (Text.ensure_prefix "" "abc"),
+      Test.equal "/api/v1/" (Text.ensure_suffix "/" "/api/v1"),
+      Test.equal "/api/v1/" (Text.ensure_suffix "/" "/api/v1/"),
+      Test.equal "abc" (Text.ensure_suffix "" "abc"),
+      Test.equal "example.com" (Text.strip_prefix "https://" "https://example.com"),
+      Test.equal "http://example.com" (Text.strip_prefix "https://" "http://example.com"),
+      Test.equal "ab" (Text.strip_prefix "ab" "abab"),
+      Test.equal "abc" (Text.strip_prefix "" "abc"),
+      Test.equal "Text" (Text.strip_suffix ".fl" "Text.fl"),
+      Test.equal "Text.txt" (Text.strip_suffix ".fl" "Text.txt"),
+      Test.equal "ab" (Text.strip_suffix "ab" "abab"),
+      Test.equal "abc" (Text.strip_suffix "" "abc"),
+    ]
+  ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property "slugify is idempotent with valid ASCII slug charset" (Gen.string 40) (fun s ->
+    let slug = Text.slugify s
+    Test.all [
+      Test.equal slug (Text.slugify slug),
+      Test.is_true "valid charset" (List.all is_valid_slug_char (String.chars slug)),
+      Test.is_true "no leading hyphen" (not (String.starts_with "-" slug)),
+      Test.is_true "no trailing hyphen" (not (String.ends_with "-" slug)),
+      Test.is_true "no double hyphen" (not (String.contains "--" slug)),
+    ]
+  ),
+  Test.property "collapse_whitespace is idempotent and trimmed" (Gen.string 40) (fun s ->
+    let collapsed = Text.collapse_whitespace s
+    Test.all [
+      Test.equal collapsed (Text.collapse_whitespace collapsed),
+      Test.equal collapsed (String.trim collapsed),
+      Test.is_true "no double space" (not (String.contains "  " collapsed)),
+    ]
+  ),
+  Test.property
+    "normalize_eol removes all CR characters and is idempotent"
+    (Gen.list 12 (Gen.one_of ["a", "bc", "\r\n", "\r", "\n", " "]))
+    (fun parts ->
+      let raw = String.join "" parts
+      let normalized = Text.normalize_eol raw
+      Test.all [
+        Test.is_true "contains no CR" (not (String.contains "\r" normalized)),
+        Test.equal normalized (Text.normalize_eol normalized),
+      ]
+    ),
+  Test.property
+    "ensure_prefix and ensure_suffix are idempotent"
+    (Gen.pair (Gen.string 8) (Gen.string 24))
+    (fun (affix, s) ->
+      let with_pre = Text.ensure_prefix affix s
+      let with_suf = Text.ensure_suffix affix s
+      Test.all [
+        Test.equal with_pre (Text.ensure_prefix affix with_pre),
+        Test.equal with_suf (Text.ensure_suffix affix with_suf),
+        Test.is_true "starts with prefix" (String.starts_with affix with_pre),
+        Test.is_true "ends with suffix" (String.ends_with affix with_suf),
+      ]
+    ),
+  Test.property
+    "dedent is idempotent on arbitrary multi-line text"
+    (Gen.list 6 (Gen.pair (Gen.int 0 6) (Gen.string 12)))
+    (fun rows ->
+      let lines = List.map (fun (n, body) -> String.repeat n " " ++ body) rows
+      let block = String.join "\n" lines
+      let once = Text.dedent block
+      Test.equal once (Text.dedent once)
+    ),
+  Test.property
+    "truncate, truncate_words, and truncate_middle never exceed max_len"
+    (Gen.pair (Gen.int 0 30) (Gen.pair (Gen.string 5) (Gen.string 40)))
+    (fun (max_len, (ell, s)) ->
+      let t1 = Text.truncate max_len ell s
+      let t2 = Text.truncate_words max_len ell s
+      let t3 = Text.truncate_middle max_len ell s
+      Test.all [
+        Test.is_true "truncate <= max_len" (List.length (String.chars t1) <= max_len),
+        Test.is_true "truncate_words <= max_len" (List.length (String.chars t2) <= max_len),
+        Test.is_true "truncate_middle <= max_len" (List.length (String.chars t3) <= max_len),
+      ]
+    ),
+  Test.property
+    "mask_left, mask_right, and mask_middle preserve length for 1-char mask"
+    (Gen.pair (Gen.pair (Gen.int (-2) 15) (Gen.int (-2) 15)) (Gen.string 20))
+    (fun ((kl, kr), s) ->
+      let len = List.length (String.chars s)
+      Test.all [
+        Test.equal len (List.length (String.chars (Text.mask_left kr "*" s))),
+        Test.equal len (List.length (String.chars (Text.mask_right kl "*" s))),
+        Test.equal len (List.length (String.chars (Text.mask_middle kl kr "*" s))),
+      ]
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "slugify" slug_tests,
+  Test.group "casing and whitespace" casing_and_whitespace_tests,
+  Test.group "layout" layout_tests,
+  Test.group "truncation" truncation_tests,
+  Test.group "masking and affixes" masking_and_affix_tests,
+  Test.group "properties" property_tests,
+]

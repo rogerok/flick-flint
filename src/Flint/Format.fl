@@ -1,0 +1,424 @@
+/// Deterministic, locale-independent human formatting for numbers, lists,
+/// ordinals, percentages, signed integers, durations, and relative times.
+///
+/// Byte sizes are intentionally omitted because `std.ByteSize` already provides
+/// typed storage formatting.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let grouped = Format.thousands "," 1234567 // "1,234,567"
+/// let rank = Format.ordinal 21 // "21st"
+/// let items = Format.list_and ["apples", "bananas", "cherries"] // "apples, bananas, and cherries"
+/// ```
+module Flint.Format exposing (
+  DecimalOptions,
+  FormatError(..),
+  compact_number,
+  decimal,
+  decimal_with,
+  default_decimal_options,
+  duration_human,
+  list_and,
+  list_or,
+  ordinal,
+  percent,
+  relative_seconds,
+  signed,
+  thousands,
+)
+
+import BigInt
+
+/// Failure modes returned by floating-point formatting functions.
+type FormatError = NegativePrecision Int | NonFiniteNumber
+  deriving Eq, Show
+
+/// Configuration for `decimal_with`.
+type alias DecimalOptions = { precision : Int; thousands_sep : String; decimal_sep : String }
+
+/// Default decimal formatting options: 2 fractional digits, `","` thousands
+/// separator, and `"."` decimal separator.
+default_decimal_options : DecimalOptions
+let default_decimal_options = { precision = 2; thousands_sep = ","; decimal_sep = "." }
+
+group_digits : String -> String -> String
+let group_digits sep digits =
+  let len = String.length digits
+  if sep == "" || len <= 3 then
+    digits
+  else
+    let rem = len % 3
+    let first_len = if rem == 0 then 3 else rem
+    let chunk_count = (len - first_len) / 3
+    let head = String.slice 0 first_len digits
+    let tail =
+      List.initialize chunk_count (fun i ->
+        let start = first_len + i * 3
+        String.slice start (start + 3) digits
+      )
+    String.join sep ([head] ++ tail)
+
+/// Formats an integer with `sep` inserted between every three digits from the right.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let a = Format.thousands "," 1234567 // "1,234,567"
+/// let b = Format.thousands "_" (-1000000) // "-1_000_000"
+/// ```
+thousands : String -> Int -> String
+let thousands sep n =
+  let raw = Int.to_string n
+  if String.starts_with "-" raw then
+    "-" ++ group_digits sep (String.slice 1 (String.length raw) raw)
+  else
+    group_digits sep raw
+
+find_exponent_index : String -> Option Int
+let find_exponent_index text =
+  match String.index_of "e" text with
+  | Some idx -> Some idx
+  | None -> String.index_of "E" text
+
+strip_leading_zeros : String -> String
+let strip_leading_zeros digits =
+  digits |> String.chars |> List.drop_while (== "0") |> String.join ""
+
+parse_scientific : String -> (String, Int)
+let parse_scientific text =
+  let (mantissa, exp) =
+    match find_exponent_index text with
+    | Some idx ->
+      let exp_str = String.slice (idx + 1) (String.length text) text
+      (String.slice 0 idx text, Option.with_default 0 (Int.parse exp_str))
+    | None -> (text, 0)
+  let (raw_digits, frac_len) =
+    match String.index_of "." mantissa with
+    | Some dot ->
+      let whole = String.slice 0 dot mantissa
+      let frac = String.slice (dot + 1) (String.length mantissa) mantissa
+      (whole ++ frac, String.length frac)
+    | None -> (mantissa, 0)
+  (strip_leading_zeros raw_digits, frac_len - exp)
+
+increment_digit_char : String -> String
+let increment_digit_char ch =
+  match String.index_of ch "0123456789" with
+  | Some idx -> String.slice (idx + 1) (idx + 2) "0123456789"
+  | None -> ch
+
+add_one_step : Bool -> String -> (Bool, String)
+let add_one_step carry ch =
+  if not carry then
+    (false, ch)
+  else if ch == "9" then
+    (true, "0")
+  else
+    (false, increment_digit_char ch)
+
+add_one_digits : String -> String
+let add_one_digits digits =
+  let (carry, rev_out) = List.map_accum true add_one_step (List.reverse (String.chars digits))
+  let body = String.join "" (List.reverse rev_out)
+  if carry then "1" ++ body else body
+
+is_round_up_digit : Option Int -> Bool
+let is_round_up_digit code =
+  match code with
+  | Some c -> c >= 53
+  | None -> false
+
+round_drop_digits : Int -> String -> String
+let round_drop_digits drop digits =
+  let dlen = String.length digits
+  if drop > dlen then
+    "0"
+  else if drop == dlen then
+    if is_round_up_digit (String.char_code_at 0 digits) then "1" else "0"
+  else
+    let cut = dlen - drop
+    let kept = String.slice 0 cut digits
+    if is_round_up_digit (String.char_code_at cut digits) then add_one_digits kept else kept
+
+round_half_away : Int -> String -> Int -> String
+let round_half_away precision digits scale =
+  if digits == "" then
+    "0"
+  else
+    let diff = precision - scale
+    if diff >= 0 then digits ++ String.repeat diff "0" else round_drop_digits (-diff) digits
+
+format_rounded_digits : DecimalOptions -> Bool -> String -> String
+let format_rounded_digits options is_neg rounded =
+  let sign = if is_neg && rounded != "0" then "-" else ""
+  if options.precision == 0 then
+    sign ++ group_digits options.thousands_sep rounded
+  else
+    let padded = String.pad_start (options.precision + 1) "0" rounded
+    let split_at = String.length padded - options.precision
+    let int_part = String.slice 0 split_at padded
+    let frac_part = String.slice split_at (String.length padded) padded
+    sign ++ group_digits options.thousands_sep int_part ++ options.decimal_sep ++ frac_part
+
+format_scaled_float : DecimalOptions -> Int -> Float -> Result FormatError String
+let format_scaled_float options scale_shift value =
+  if options.precision < 0 then
+    Err (NegativePrecision options.precision)
+  else if not (Float.is_finite value) then
+    Err NonFiniteNumber
+  else
+    let (digits, scale) = parse_scientific (Float.to_string (Float.abs value))
+    let rounded = round_half_away options.precision digits (scale + scale_shift)
+    Ok (format_rounded_digits options (value < 0.0) rounded)
+
+/// Formats a finite `Float` according to `options`, rounding half-away-from-zero
+/// to `options.precision` fractional digits and grouping integer digits with
+/// `options.thousands_sep`.
+///
+/// Fails with `NegativePrecision` when `options.precision < 0` or
+/// `NonFiniteNumber` for `NaN` and infinities.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let us = Format.decimal_with Format.default_decimal_options 1234567.895 // Ok "1,234,567.90"
+/// let eu =
+///   Format.decimal_with { precision = 2; thousands_sep = "."; decimal_sep = "," } 1234.5 // Ok "1.234,50"
+/// ```
+decimal_with : DecimalOptions -> Float -> Result FormatError String
+let decimal_with options value = format_scaled_float options 0 value
+
+/// Formats a finite `Float` with `precision` fractional digits, `"."` as the
+/// decimal separator, and no thousands grouping.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let pi = Format.decimal 2 3.14159 // Ok "3.14"
+/// ```
+decimal : Int -> Float -> Result FormatError String
+let decimal precision value =
+  decimal_with { precision = precision; thousands_sep = ""; decimal_sep = "." } value
+
+compact_tier : Float -> (Int, String)
+let compact_tier abs_val =
+  if abs_val >= 1e12 then
+    (12, "T")
+  else if abs_val >= 1e9 then
+    (9, "B")
+  else if abs_val >= 1e6 then
+    (6, "M")
+  else if abs_val >= 1e3 then
+    (3, "K")
+  else
+    (0, "")
+
+promote_suffix : String -> Option String
+let promote_suffix suffix =
+  match suffix with
+  | "" -> Some "K"
+  | "K" -> Some "M"
+  | "M" -> Some "B"
+  | "B" -> Some "T"
+  | _ -> None
+
+trim_point_zero : String -> String
+let trim_point_zero text =
+  if String.ends_with ".0" text then String.slice 0 (String.length text - 2) text else text
+
+/// Formats a finite `Float` in compact human-readable form using `K`, `M`, `B`,
+/// and `T` suffixes with up to one trimmed decimal digit.
+///
+/// Fails with `NonFiniteNumber` for `NaN` and infinities.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let a = Format.compact_number 1200.0 // Ok "1.2K"
+/// let b = Format.compact_number 1000.0 // Ok "1K"
+/// let c = Format.compact_number (-2500000.0) // Ok "-2.5M"
+/// ```
+compact_number : Float -> Result FormatError String
+let compact_number value =
+  if not (Float.is_finite value) then
+    Err NonFiniteNumber
+  else
+    let abs_val = Float.abs value
+    let is_neg = value < 0.0
+    let (shift, suffix) = compact_tier abs_val
+    let (digits, scale) = parse_scientific (Float.to_string abs_val)
+    let rounded = round_half_away 1 digits (scale + shift)
+    if rounded == "10000" then
+      match promote_suffix suffix with
+      | Some next_suffix -> Ok ((if is_neg then "-" else "") ++ "1" ++ next_suffix)
+      | None ->
+        let plain =
+          format_rounded_digits
+            { precision = 1; thousands_sep = ""; decimal_sep = "." }
+            is_neg
+            rounded
+        Ok (trim_point_zero plain ++ suffix)
+    else
+      let opts = { precision = 1; thousands_sep = ""; decimal_sep = "." }
+      Ok (trim_point_zero (format_rounded_digits opts is_neg rounded) ++ suffix)
+
+ordinal_suffix : Int -> String
+let ordinal_suffix n =
+  let rem100 = Int.abs (n % 100)
+  if rem100 >= 11 && rem100 <= 13 then
+    "th"
+  else
+    match rem100 % 10 with
+    | 1 -> "st"
+    | 2 -> "nd"
+    | 3 -> "rd"
+    | _ -> "th"
+
+/// Formats an integer with its English ordinal suffix (`"st"`, `"nd"`, `"rd"`,
+/// or `"th"`), correctly handling teens (`11th`, `12th`, `13th`) and negatives.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let first = Format.ordinal 1 // "1st"
+/// let eleventh = Format.ordinal 11 // "11th"
+/// let twenty_first = Format.ordinal 21 // "21st"
+/// ```
+ordinal : Int -> String
+let ordinal n = Int.to_string n ++ ordinal_suffix n
+
+join_oxford : String -> List String -> String
+let join_oxford conjunction items =
+  match items with
+  | [] -> ""
+  | [single] -> single
+  | [first, second] -> first ++ " " ++ conjunction ++ " " ++ second
+  | _ ->
+    let head = List.drop_right 1 items
+    let tail = Option.with_default "" (List.last items)
+    String.join ", " head ++ ", " ++ conjunction ++ " " ++ tail
+
+/// Joins `items` with commas and an Oxford `"and"`.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let text = Format.list_and ["a", "b", "c"] // "a, b, and c"
+/// ```
+list_and : List String -> String
+let list_and items = join_oxford "and" items
+
+/// Joins `items` with commas and an Oxford `"or"`.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let text = Format.list_or ["a", "b", "c"] // "a, b, or c"
+/// ```
+list_or : List String -> String
+let list_or items = join_oxford "or" items
+
+append_unit : BigInt -> String -> List String -> List String
+let append_unit count unit parts =
+  if count == 0n then parts else parts ++ [BigInt.to_string count ++ unit]
+
+/// Formats a signed whole number of seconds into compact human units (`d`, `h`,
+/// `m`, `s`), omitting zero components except for `"0s"`.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let a = Format.duration_human 125 // "2m 5s"
+/// let b = Format.duration_human 3661 // "1h 1m 1s"
+/// let c = Format.duration_human 90000 // "1d 1h"
+/// ```
+duration_human : Int -> String
+let duration_human seconds =
+  if seconds == 0 then
+    "0s"
+  else
+    let total = BigInt.abs (into seconds)
+    let days = total / 86400n
+    let rem_d = total % 86400n
+    let hours = rem_d / 3600n
+    let rem_h = rem_d % 3600n
+    let minutes = rem_h / 60n
+    let secs = rem_h % 60n
+    let parts =
+      []
+      |> append_unit days "d"
+      |> append_unit hours "h"
+      |> append_unit minutes "m"
+      |> append_unit secs "s"
+    let prefix = if seconds < 0 then "-" else ""
+    prefix ++ String.join " " parts
+
+relative_unit : BigInt -> (BigInt, String, String)
+let relative_unit abs_sec =
+  if abs_sec < 60n then
+    (abs_sec, "second", "seconds")
+  else if abs_sec < 3600n then
+    (abs_sec / 60n, "minute", "minutes")
+  else if abs_sec < 86400n then
+    (abs_sec / 3600n, "hour", "hours")
+  else if abs_sec < 2592000n then
+    (abs_sec / 86400n, "day", "days")
+  else if abs_sec < 31536000n then
+    (abs_sec / 2592000n, "month", "months")
+  else
+    (abs_sec / 31536000n, "year", "years")
+
+/// Formats a signed delta in seconds as an English relative-time phrase.
+///
+/// Values within `(-5, 5)` seconds format as `"just now"`, negative values end
+/// with `"ago"`, and positive values begin with `"in"`.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let now = Format.relative_seconds 0 // "just now"
+/// let past = Format.relative_seconds (-60) // "1 minute ago"
+/// let future = Format.relative_seconds 7200 // "in 2 hours"
+/// ```
+relative_seconds : Int -> String
+let relative_seconds seconds =
+  let abs_sec = BigInt.abs (into seconds)
+  if abs_sec < 5n then
+    "just now"
+  else
+    let (count, singular, plural) = relative_unit abs_sec
+    let label = if count == 1n then singular else plural
+    let phrase = BigInt.to_string count ++ " " ++ label
+    if seconds < 0 then phrase ++ " ago" else "in " ++ phrase
+
+/// Formats a ratio `ratio` as a percentage with `precision` fractional digits
+/// (for example `0.1234` with precision `1` becomes `"12.3%"`).
+///
+/// Fails with `NegativePrecision` when `precision < 0` or `NonFiniteNumber` for
+/// `NaN` and infinities.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let pct = Format.percent 1 0.1234 // Ok "12.3%"
+/// ```
+percent : Int -> Float -> Result FormatError String
+let percent precision ratio =
+  let opts = { precision = precision; thousands_sep = ""; decimal_sep = "." }
+  match format_scaled_float opts (-2) ratio with
+  | Ok text -> Ok (text ++ "%")
+  | Err err -> Err err
+
+/// Formats an integer with an explicit `"+"` prefix for positive values,
+/// `"-"` for negative values, and `"0"` for zero.
+///
+/// ```flick
+/// import Flint.Format as Format
+///
+/// let pos = Format.signed 42 // "+42"
+/// let zero = Format.signed 0 // "0"
+/// let neg = Format.signed (-7) // "-7"
+/// ```
+signed : Int -> String
+let signed n = if n > 0 then "+" ++ Int.to_string n else Int.to_string n

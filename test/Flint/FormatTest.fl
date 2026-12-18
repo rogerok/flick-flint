@@ -1,0 +1,286 @@
+module Flint.FormatTest exposing (tests)
+
+import Flint.Format as Format
+import Gen
+import Test
+
+has_valid_ordinal_suffix : String -> Bool
+let has_valid_ordinal_suffix text =
+  String.ends_with "st" text
+    || String.ends_with "nd" text
+    || String.ends_with "rd" text
+    || String.ends_with "th" text
+
+thousands_and_signed_tests : List Test.Test
+let thousands_and_signed_tests = [
+  Test.test "thousands formats zero, positive, negative, and Int extremes" (fun () ->
+    Test.all [
+      Test.equal "0" (Format.thousands "," 0),
+      Test.equal "42" (Format.thousands "," 42),
+      Test.equal "999" (Format.thousands "," 999),
+      Test.equal "1,000" (Format.thousands "," 1000),
+      Test.equal "1,234,567" (Format.thousands "," 1234567),
+      Test.equal "-1_000_000" (Format.thousands "_" (-1000000)),
+      Test.equal "100 000" (Format.thousands " " 100000),
+      Test.equal "123456" (Format.thousands "" 123456),
+      Test.equal "2,147,483,647" (Format.thousands "," Int.max_value),
+      Test.equal "-2,147,483,648" (Format.thousands "," Int.min_value),
+    ]
+  ),
+  Test.test "signed adds explicit plus for positives only" (fun () ->
+    Test.all [
+      Test.equal "+42" (Format.signed 42),
+      Test.equal "+1" (Format.signed 1),
+      Test.equal "0" (Format.signed 0),
+      Test.equal "-7" (Format.signed (-7)),
+      Test.equal "+2147483647" (Format.signed Int.max_value),
+      Test.equal "-2147483648" (Format.signed Int.min_value),
+    ]
+  ),
+]
+
+decimal_and_percent_tests : List Test.Test
+let decimal_and_percent_tests = [
+  Test.test "decimal_with formats grouping, separators, and rounding" (fun () ->
+    let eu = { precision = 2; thousands_sep = "."; decimal_sep = "," }
+    let zero_prec = { precision = 0; thousands_sep = ","; decimal_sep = "." }
+    Test.all [
+      Test.equal (Ok "0.00") (Format.decimal_with Format.default_decimal_options 0.0),
+      Test.equal (Ok "0.00") (Format.decimal_with Format.default_decimal_options (-0.0)),
+      Test.equal (Ok "0.00") (Format.decimal_with Format.default_decimal_options (-0.004)),
+      Test.equal
+        (Ok "1,234,567.90")
+        (Format.decimal_with Format.default_decimal_options 1234567.895),
+      Test.equal (Ok "-1,234.50") (Format.decimal_with Format.default_decimal_options (-1234.5)),
+      Test.equal (Ok "1.234,50") (Format.decimal_with eu 1234.5),
+      Test.equal (Ok "1,235") (Format.decimal_with zero_prec 1234.5),
+      Test.equal (Ok "-1,235") (Format.decimal_with zero_prec (-1234.5)),
+      Test.equal (Ok "10.00") (Format.decimal_with Format.default_decimal_options 9.999),
+      Test.equal (Ok "1.01") (Format.decimal_with Format.default_decimal_options 1.005),
+      Test.equal (Ok "0.0000001") (Format.decimal 7 1e-7),
+      Test.equal (Ok "0.00") (Format.decimal 2 1e-7),
+      Test.equal
+        (Ok "1,000,000,000,000,000,000,000.00")
+        (Format.decimal_with Format.default_decimal_options 1e21),
+    ]
+  ),
+  Test.test "decimal and decimal_with reject negative precision and non-finite floats" (fun () ->
+    let bad_opts = { precision = -2; thousands_sep = ","; decimal_sep = "." }
+    Test.all [
+      Test.equal (Ok "3.14") (Format.decimal 2 3.14159),
+      Test.equal (Ok "3") (Format.decimal 0 3.14159),
+      Test.equal (Ok "-1.3") (Format.decimal 1 (-1.25)),
+      Test.equal (Err (Format.NegativePrecision (-1))) (Format.decimal (-1) 1.5),
+      Test.equal (Err (Format.NegativePrecision (-2))) (Format.decimal_with bad_opts 1.5),
+      Test.equal (Err Format.NonFiniteNumber) (Format.decimal 2 Float.nan),
+      Test.equal (Err Format.NonFiniteNumber) (Format.decimal 2 Float.infinity),
+      Test.equal (Err Format.NonFiniteNumber) (Format.decimal 2 (-Float.infinity)),
+    ]
+  ),
+  Test.test "percent formats ratios accurately without float drift" (fun () ->
+    Test.all [
+      Test.equal (Ok "12.3%") (Format.percent 1 0.1234),
+      Test.equal (Ok "15%") (Format.percent 0 0.145),
+      Test.equal (Ok "29.00%") (Format.percent 2 0.29),
+      Test.equal (Ok "100.00%") (Format.percent 2 1.0),
+      Test.equal (Ok "0%") (Format.percent 0 0.0),
+      Test.equal (Ok "0.0%") (Format.percent 1 (-0.0001)),
+      Test.equal (Ok "-25.0%") (Format.percent 1 (-0.25)),
+      Test.equal (Err (Format.NegativePrecision (-1))) (Format.percent (-1) 0.5),
+      Test.equal (Err Format.NonFiniteNumber) (Format.percent 1 Float.nan),
+      Test.equal (Err Format.NonFiniteNumber) (Format.percent 1 Float.infinity),
+    ]
+  ),
+]
+
+compact_and_ordinal_tests : List Test.Test
+let compact_and_ordinal_tests = [
+  Test.test "compact_number formats K, M, B, T suffixes and rollovers" (fun () ->
+    Test.all [
+      Test.equal (Ok "0") (Format.compact_number 0.0),
+      Test.equal (Ok "0") (Format.compact_number (-0.0)),
+      Test.equal (Ok "0") (Format.compact_number (-0.04)),
+      Test.equal (Ok "42") (Format.compact_number 42.0),
+      Test.equal (Ok "12.3") (Format.compact_number 12.34),
+      Test.equal (Ok "999.9") (Format.compact_number 999.94),
+      Test.equal (Ok "1K") (Format.compact_number 999.95),
+      Test.equal (Ok "1K") (Format.compact_number 1000.0),
+      Test.equal (Ok "1.2K") (Format.compact_number 1200.0),
+      Test.equal (Ok "1.3K") (Format.compact_number 1250.0),
+      Test.equal (Ok "1M") (Format.compact_number 999950.0),
+      Test.equal (Ok "-2.5M") (Format.compact_number (-2500000.0)),
+      Test.equal (Ok "1B") (Format.compact_number 1000000000.0),
+      Test.equal (Ok "1.5T") (Format.compact_number 1500000000000.0),
+      Test.equal (Ok "1000T") (Format.compact_number 1e15),
+      Test.equal (Err Format.NonFiniteNumber) (Format.compact_number Float.nan),
+      Test.equal (Err Format.NonFiniteNumber) (Format.compact_number Float.infinity),
+      Test.equal (Err Format.NonFiniteNumber) (Format.compact_number (-Float.infinity)),
+    ]
+  ),
+  Test.test "ordinal handles teens, standard suffixes, negatives, and extremes" (fun () ->
+    Test.all [
+      Test.equal "0th" (Format.ordinal 0),
+      Test.equal "1st" (Format.ordinal 1),
+      Test.equal "2nd" (Format.ordinal 2),
+      Test.equal "3rd" (Format.ordinal 3),
+      Test.equal "4th" (Format.ordinal 4),
+      Test.equal "11th" (Format.ordinal 11),
+      Test.equal "12th" (Format.ordinal 12),
+      Test.equal "13th" (Format.ordinal 13),
+      Test.equal "21st" (Format.ordinal 21),
+      Test.equal "22nd" (Format.ordinal 22),
+      Test.equal "23rd" (Format.ordinal 23),
+      Test.equal "111th" (Format.ordinal 111),
+      Test.equal "112th" (Format.ordinal 112),
+      Test.equal "113th" (Format.ordinal 113),
+      Test.equal "-1st" (Format.ordinal (-1)),
+      Test.equal "-2nd" (Format.ordinal (-2)),
+      Test.equal "-3rd" (Format.ordinal (-3)),
+      Test.equal "-11th" (Format.ordinal (-11)),
+      Test.equal "-12th" (Format.ordinal (-12)),
+      Test.equal "-13th" (Format.ordinal (-13)),
+      Test.equal "-21st" (Format.ordinal (-21)),
+      Test.equal "-2147483648th" (Format.ordinal Int.min_value),
+    ]
+  ),
+]
+
+list_and_time_tests : List Test.Test
+let list_and_time_tests = [
+  Test.test "list_and and list_or apply Oxford commas" (fun () ->
+    Test.all [
+      Test.equal "" (Format.list_and []),
+      Test.equal "a" (Format.list_and ["a"]),
+      Test.equal "a and b" (Format.list_and ["a", "b"]),
+      Test.equal "a, b, and c" (Format.list_and ["a", "b", "c"]),
+      Test.equal "a, b, c, and d" (Format.list_and ["a", "b", "c", "d"]),
+      Test.equal "" (Format.list_or []),
+      Test.equal "a" (Format.list_or ["a"]),
+      Test.equal "a or b" (Format.list_or ["a", "b"]),
+      Test.equal "a, b, or c" (Format.list_or ["a", "b", "c"]),
+    ]
+  ),
+  Test.test "duration_human formats signed whole seconds" (fun () ->
+    Test.all [
+      Test.equal "0s" (Format.duration_human 0),
+      Test.equal "45s" (Format.duration_human 45),
+      Test.equal "1m" (Format.duration_human 60),
+      Test.equal "2m 5s" (Format.duration_human 125),
+      Test.equal "1h" (Format.duration_human 3600),
+      Test.equal "1h 1m 1s" (Format.duration_human 3661),
+      Test.equal "1d 1h" (Format.duration_human 90000),
+      Test.equal "-45s" (Format.duration_human (-45)),
+      Test.equal "-1h 1m 1s" (Format.duration_human (-3661)),
+      Test.equal "-24855d 3h 14m 8s" (Format.duration_human Int.min_value),
+    ]
+  ),
+  Test.test "relative_seconds formats past, present, and future phrases" (fun () ->
+    Test.all [
+      Test.equal "just now" (Format.relative_seconds 0),
+      Test.equal "just now" (Format.relative_seconds 4),
+      Test.equal "just now" (Format.relative_seconds (-4)),
+      Test.equal "in 5 seconds" (Format.relative_seconds 5),
+      Test.equal "5 seconds ago" (Format.relative_seconds (-5)),
+      Test.equal "1 minute ago" (Format.relative_seconds (-60)),
+      Test.equal "2 minutes ago" (Format.relative_seconds (-120)),
+      Test.equal "in 1 hour" (Format.relative_seconds 3600),
+      Test.equal "in 2 hours" (Format.relative_seconds 7200),
+      Test.equal "1 day ago" (Format.relative_seconds (-86400)),
+      Test.equal "in 2 days" (Format.relative_seconds 172800),
+      Test.equal "1 month ago" (Format.relative_seconds (-2592000)),
+      Test.equal "in 2 months" (Format.relative_seconds 5184000),
+      Test.equal "1 year ago" (Format.relative_seconds (-31536000)),
+      Test.equal "in 2 years" (Format.relative_seconds 63072000),
+      Test.equal "68 years ago" (Format.relative_seconds Int.min_value),
+    ]
+  ),
+]
+
+property_tests : List Test.Test
+let property_tests = [
+  Test.property
+    "ordinal starts with integer digits and ends with valid suffix"
+    (Gen.int (-10000) 10000)
+    (fun n ->
+      let out = Format.ordinal n
+      let raw = Int.to_string n
+      Test.all [
+        Test.is_true "starts with raw integer" (String.starts_with raw out),
+        Test.equal (String.length raw + 2) (String.length out),
+        Test.is_true "ends with valid suffix" (has_valid_ordinal_suffix out),
+      ]
+    ),
+  Test.property "signed preserves sign invariant" (Gen.int (-100000) 100000) (fun n ->
+    let out = Format.signed n
+    if n > 0 then
+      Test.equal ("+" ++ Int.to_string n) out
+    else if n < 0 then
+      Test.is_true "negative starts with -" (String.starts_with "-" out && out == Int.to_string n)
+    else
+      Test.equal "0" out
+  ),
+  Test.property
+    "thousands with empty separator equals Int.to_string"
+    (Gen.int (-10000000) 10000000)
+    (fun n ->
+      let grouped = Format.thousands "," n
+      Test.all [
+        Test.equal (Int.to_string n) (Format.thousands "" n),
+        Test.equal (Int.to_string n) (String.replace_all "," "" grouped),
+      ]
+    ),
+  Test.property
+    "list_and and list_or preserve every element"
+    (Gen.list 8 (Gen.string 8))
+    (fun items ->
+      let joined_and = Format.list_and items
+      let joined_or = Format.list_or items
+      Test.all [
+        Test.is_true "list_and contains all items" (List.all (String.contains _ joined_and) items),
+        Test.is_true "list_or contains all items" (List.all (String.contains _ joined_or) items),
+      ]
+    ),
+  Test.property
+    "decimal produces exact requested fractional digit count"
+    (Gen.pair (Gen.int 0 6) (Gen.number (-10000.0) 10000.0))
+    (fun (prec, x) ->
+      match Format.decimal prec x with
+      | Err err -> Test.is_true ("unexpected error: " ++ show err) false
+      | Ok text ->
+        if prec == 0 then
+          Test.is_true "no decimal point at precision 0" (not (String.contains "." text))
+        else
+          match String.split "." text with
+          | [_, frac] -> Test.equal prec (String.length frac)
+          | _ -> Test.is_true ("expected single decimal point, got " ++ text) false
+    ),
+  Test.property
+    "duration_human and relative_seconds preserve sign semantics"
+    (Gen.int (-100000) 100000)
+    (fun secs ->
+      let dur = Format.duration_human secs
+      let rel = Format.relative_seconds secs
+      let dur_sign_ok =
+        if secs < 0 then String.starts_with "-" dur else not (String.starts_with "-" dur)
+      let rel_ok =
+        if secs <= -5 then
+          String.ends_with " ago" rel
+        else if secs >= 5 then
+          String.starts_with "in " rel
+        else
+          rel == "just now"
+      Test.all [
+        Test.is_true "duration sign matches" dur_sign_ok,
+        Test.is_true "relative phrase matches sign" rel_ok,
+      ]
+    ),
+]
+
+tests : List Test.Test
+let tests = [
+  Test.group "thousands and signed" thousands_and_signed_tests,
+  Test.group "decimal and percent" decimal_and_percent_tests,
+  Test.group "compact_number and ordinal" compact_and_ordinal_tests,
+  Test.group "lists and time" list_and_time_tests,
+  Test.group "properties" property_tests,
+]

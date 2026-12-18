@@ -1,0 +1,527 @@
+/// Pure text transformations complementing `std.String`: slugification,
+/// title and sentence casing, whitespace and line-ending normalization,
+/// indentation, word wrapping, truncation, masking, word counting, and
+/// delimiter/affix utilities.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let slug = Text.slugify "Café & Crème Brûlée!" // "cafe-creme-brulee"
+/// let preview = Text.truncate_words 14 "..." "The quick brown fox" // "The quick..."
+/// ```
+module Flint.Text exposing (
+  between,
+  collapse_whitespace,
+  count_words,
+  dedent,
+  ensure_prefix,
+  ensure_suffix,
+  indent,
+  mask_email,
+  mask_left,
+  mask_middle,
+  mask_right,
+  normalize_eol,
+  sentence_case,
+  slugify,
+  strip_prefix,
+  strip_suffix,
+  title_case,
+  truncate,
+  truncate_middle,
+  truncate_words,
+  wrap,
+)
+
+import Flint.Internal.Ascii as Ascii
+
+type SlugToken = Skip | Sep | Keep String
+
+special_latin : List (Int, String)
+let special_latin = [
+  (0x00DF, "ss"),
+  (0x00E6, "ae"),
+  (0x00F0, "d"),
+  (0x00F8, "o"),
+  (0x00FE, "th"),
+  (0x0111, "d"),
+  (0x0131, "i"),
+  (0x0142, "l"),
+  (0x0153, "oe"),
+  (0x1E9E, "ss"),
+]
+
+is_space : String -> Bool
+let is_space ch = ch != "" && String.trim ch == ""
+
+is_indent_char : String -> Bool
+let is_indent_char ch = ch == " " || ch == "\t"
+
+char_count : String -> Int
+let char_count text = List.length (String.chars text)
+
+lookup_special_latin : Int -> Option String
+let lookup_special_latin cp =
+  match List.find (fun (code, _) -> code == cp) special_latin with
+  | Some (_, mapped) -> Some mapped
+  | None -> None
+
+classify_slug_char : String -> SlugToken
+let classify_slug_char ch =
+  let Some cp = Ascii.code_point ch else Sep
+  if cp >= 0x0300 && cp <= 0x036F then
+    Skip
+  else if Ascii.is_alnum ch then
+    Keep ch
+  else
+    match lookup_special_latin cp with
+    | Some mapped -> Keep mapped
+    | None -> Sep
+
+slug_step : (Bool, Bool) -> String -> ((Bool, Bool), String)
+let slug_step (has_content, pending_sep) ch =
+  match classify_slug_char ch with
+  | Skip -> ((has_content, pending_sep), "")
+  | Sep -> ((has_content, has_content), "")
+  | Keep s -> ((true, false), if pending_sep then "-" ++ s else s)
+
+/// Converts `text` into a lowercase URL-friendly ASCII slug.
+///
+/// Common Latin diacritics and ligatures (such as `é`, `ü`, `ñ`, `ç`, `ø`,
+/// `ß`, `æ`, `œ`) are transliterated to ASCII, runs of non-alphanumeric
+/// characters collapse into a single `"-"`, and leading or trailing hyphens
+/// are removed.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let a = Text.slugify "Café & Crème Brûlée!" // "cafe-creme-brulee"
+/// let b = Text.slugify "Über Straße: Æon & Œuvre" // "uber-strasse-aeon-oeuvre"
+/// ```
+slugify : String -> String
+let slugify text =
+  let normalized = String.normalize String.NFD (String.to_lower text)
+  let (_, pieces) = List.map_accum (false, false) slug_step (String.chars normalized)
+  String.join "" pieces
+
+title_step : Bool -> String -> (Bool, String)
+let title_step at_start ch =
+  if is_space ch then
+    (true, ch)
+  else if at_start then
+    (false, String.to_upper ch)
+  else
+    (false, String.to_lower ch)
+
+/// Capitalizes the first character of every whitespace-delimited word and
+/// lowercases the remaining characters, preserving whitespace verbatim.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let titled = Text.title_case "the quick BROWN fox" // "The Quick Brown Fox"
+/// ```
+title_case : String -> String
+let title_case text =
+  let (_, pieces) = List.map_accum true title_step (String.chars text)
+  String.join "" pieces
+
+sentence_step : Bool -> String -> (Bool, String)
+let sentence_step seen_non_space ch =
+  if is_space ch then
+    (seen_non_space, ch)
+  else if seen_non_space then
+    (true, String.to_lower ch)
+  else
+    (true, String.to_upper ch)
+
+/// Capitalizes the first non-whitespace character of `text` and lowercases all
+/// subsequent characters, preserving leading whitespace.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let s = Text.sentence_case "hELLO wORLD" // "Hello world"
+/// ```
+sentence_case : String -> String
+let sentence_case text =
+  let (_, pieces) = List.map_accum false sentence_step (String.chars text)
+  String.join "" pieces
+
+collapse_step : (Bool, Bool) -> String -> ((Bool, Bool), String)
+let collapse_step (has_content, pending_space) ch =
+  if is_space ch then
+    ((has_content, has_content), "")
+  else
+    ((true, false), if pending_space then " " ++ ch else ch)
+
+/// Trims leading and trailing whitespace and replaces every internal run of
+/// whitespace characters with a single ASCII space.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let clean = Text.collapse_whitespace "  hello \t\n  world  " // "hello world"
+/// ```
+collapse_whitespace : String -> String
+let collapse_whitespace text =
+  let (_, pieces) = List.map_accum (false, false) collapse_step (String.chars text)
+  String.join "" pieces
+
+/// Normalizes CRLF (`"\r\n"`) and bare CR (`"\r"`) line endings to LF (`"\n"`).
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let unix = Text.normalize_eol "a\r\nb\rc\n" // "a\nb\nc\n"
+/// ```
+normalize_eol : String -> String
+let normalize_eol text = text |> String.replace_all "\r\n" "\n" |> String.replace_all "\r" "\n"
+
+indent_line : String -> String -> String
+let indent_line pad line =
+  match line with
+  | "" | "\r" -> line
+  | _ -> pad ++ line
+
+/// Indents every non-empty line of `text` by `spaces` ASCII spaces.
+/// Returns `text` unchanged when `spaces <= 0`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let block = Text.indent 2 "a\n\nb" // "  a\n\n  b"
+/// ```
+indent : Int -> String -> String
+let indent spaces text =
+  if spaces <= 0 then
+    text
+  else
+    let pad = String.repeat spaces " "
+    text |> String.split "\n" |> List.map (indent_line pad) |> String.join "\n"
+
+leading_indent : String -> Int
+let leading_indent line = List.length (List.take_while is_indent_char (String.chars line))
+
+min_non_blank_indent : List String -> Option Int
+let min_non_blank_indent lines =
+  let non_blank = List.filter (fun line -> String.trim line != "") lines
+  List.minimum (List.map leading_indent non_blank)
+
+strip_leading_indent : Int -> String -> String
+let strip_leading_indent count line =
+  let drop_n = Int.min count (leading_indent line)
+  String.slice drop_n (String.length line) line
+
+/// Removes the minimum common leading horizontal whitespace (spaces and tabs)
+/// shared across all non-blank lines of `text`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let flat = Text.dedent "    foo\n      bar\n\n    baz" // "foo\n  bar\n\nbaz"
+/// ```
+dedent : String -> String
+let dedent text =
+  let lines = String.split "\n" text
+  match min_non_blank_indent lines with
+  | None -> text
+  | Some 0 -> text
+  | Some min_indent -> lines |> List.map (strip_leading_indent min_indent) |> String.join "\n"
+
+wrap_word_step : Int -> (Int, Bool) -> String -> ((Int, Bool), String)
+let wrap_word_step width (line_len, has_line) word =
+  let wlen = char_count word
+  if not has_line then
+    ((wlen, true), word)
+  else if line_len + 1 + wlen <= width then
+    ((line_len + 1 + wlen, true), " " ++ word)
+  else
+    ((wlen, true), "\n" ++ word)
+
+wrap_line : Int -> String -> String
+let wrap_line width line =
+  let collapsed = collapse_whitespace line
+  if collapsed == "" then
+    ""
+  else
+    let words = String.split " " collapsed
+    let (_, pieces) = List.map_accum (0, false) (wrap_word_step width) words
+    String.join "" pieces
+
+/// Word-wraps each paragraph in `text` to at most `width` code points per line,
+/// preserving explicit line breaks. Single words longer than `width` stay intact
+/// on their own line. Returns `text` unchanged when `width <= 0`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let wrapped = Text.wrap 10 "the quick brown fox" // "the quick\nbrown fox"
+/// ```
+wrap : Int -> String -> String
+let wrap width text =
+  if width <= 0 then
+    text
+  else
+    text |> normalize_eol |> String.split "\n" |> List.map (wrap_line width) |> String.join "\n"
+
+/// Truncates `text` to at most `max_len` code points, appending `ellipsis` when
+/// shortened. Returns `""` when `max_len <= 0`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let short = Text.truncate 8 "..." "Hello, world!" // "Hello..."
+/// ```
+truncate : Int -> String -> String -> String
+let truncate max_len ellipsis text =
+  if max_len <= 0 then
+    ""
+  else
+    let chars = String.chars text
+    if List.length chars <= max_len then
+      text
+    else
+      let ell_chars = String.chars ellipsis
+      let ell_len = List.length ell_chars
+      if ell_len >= max_len then
+        String.join "" (List.take max_len ell_chars)
+      else
+        String.join "" (List.take (max_len - ell_len) chars) ++ ellipsis
+
+trim_trailing_spaces : List String -> List String
+let trim_trailing_spaces chars = chars |> List.reverse |> List.drop_while is_space |> List.reverse
+
+last_space_index : List String -> Option Int
+let last_space_index = List.find_last_index is_space
+
+word_boundary_prefix : List String -> Option String -> List String
+let word_boundary_prefix prefix next_char =
+  let on_boundary =
+    match next_char with
+    | Some ch -> is_space ch
+    | None -> true
+  if on_boundary then
+    trim_trailing_spaces prefix
+  else
+    match last_space_index prefix with
+    | Some idx -> trim_trailing_spaces (List.take idx prefix)
+    | None -> []
+
+/// Truncates `text` to at most `max_len` code points, preferring to break on a
+/// word boundary before appending `ellipsis`. Falls back to a character-level
+/// cut if the first word does not fit.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let short = Text.truncate_words 11 "..." "The quick brown fox" // "The..."
+/// ```
+truncate_words : Int -> String -> String -> String
+let truncate_words max_len ellipsis text =
+  if max_len <= 0 then
+    ""
+  else
+    let chars = String.chars text
+    if List.length chars <= max_len then
+      text
+    else
+      let ell_chars = String.chars ellipsis
+      let ell_len = List.length ell_chars
+      if ell_len >= max_len then
+        String.join "" (List.take max_len ell_chars)
+      else
+        let budget = max_len - ell_len
+        let prefix = List.take budget chars
+        let chosen = word_boundary_prefix prefix (List.get budget chars)
+        let kept = if List.is_empty chosen then prefix else chosen
+        String.join "" kept ++ ellipsis
+
+/// Truncates `text` from the middle so that the leading and trailing portions
+/// separated by `ellipsis` fit within `max_len` code points.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let mid = Text.truncate_middle 11 "..." "abcdefghijklmno" // "abcd...lmno"
+/// ```
+truncate_middle : Int -> String -> String -> String
+let truncate_middle max_len ellipsis text =
+  if max_len <= 0 then
+    ""
+  else
+    let chars = String.chars text
+    if List.length chars <= max_len then
+      text
+    else
+      let ell_chars = String.chars ellipsis
+      let ell_len = List.length ell_chars
+      if ell_len >= max_len then
+        String.join "" (List.take max_len ell_chars)
+      else
+        let avail = max_len - ell_len
+        let left_len = (avail + 1) / 2
+        let right_len = avail - left_len
+        String.join "" (List.take left_len chars)
+          ++ ellipsis
+          ++ String.join "" (List.take_right right_len chars)
+
+/// Masks the left side of `text` with `mask_char`, keeping the rightmost
+/// `keep_right` code points visible.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let card = Text.mask_left 4 "*" "4111111111114242" // "************4242"
+/// ```
+mask_left : Int -> String -> String -> String
+let mask_left keep_right mask_char text =
+  let chars = String.chars text
+  let n = List.length chars
+  let keep = Int.max 0 keep_right
+  if keep >= n then
+    text
+  else
+    String.repeat (n - keep) mask_char ++ String.join "" (List.take_right keep chars)
+
+/// Keeps the leftmost `keep_left` code points of `text` visible and masks the
+/// remaining characters with `mask_char`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let token = Text.mask_right 3 "*" "secret123" // "sec******"
+/// ```
+mask_right : Int -> String -> String -> String
+let mask_right keep_left mask_char text =
+  let chars = String.chars text
+  let n = List.length chars
+  let keep = Int.max 0 keep_left
+  if keep >= n then
+    text
+  else
+    String.join "" (List.take keep chars) ++ String.repeat (n - keep) mask_char
+
+/// Keeps `keep_left` leading and `keep_right` trailing code points of `text`
+/// visible and masks the middle characters with `mask_char`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let masked = Text.mask_middle 2 4 "*" "4111111111114242" // "41**********4242"
+/// ```
+mask_middle : Int -> Int -> String -> String -> String
+let mask_middle keep_left keep_right mask_char text =
+  let chars = String.chars text
+  let n = List.length chars
+  let kl = Int.max 0 keep_left
+  let kr = Int.max 0 keep_right
+  if kl + kr >= n then
+    text
+  else
+    String.join "" (List.take kl chars)
+      ++ String.repeat (n - kl - kr) mask_char
+      ++ String.join "" (List.take_right kr chars)
+
+mask_non_empty_local : String -> String
+let mask_non_empty_local local = if char_count local <= 1 then "*" else mask_right 1 "*" local
+
+/// Masks the local part of an email address while keeping its first character
+/// (for local parts of two or more characters) and full domain visible.
+/// Falls back gracefully to masking non-email inputs without failing.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let safe = Text.mask_email "alice@example.com" // "a****@example.com"
+/// ```
+mask_email : String -> String
+let mask_email text =
+  if text == "" then
+    ""
+  else
+    match String.split "@" text with
+    | [local, domain] when local != "" && domain != "" ->
+      mask_non_empty_local local ++ "@" ++ domain
+    | _ -> mask_non_empty_local text
+
+word_count_step : (Bool, Int) -> String -> (Bool, Int)
+let word_count_step (in_word, count) ch =
+  if is_space ch then (false, count) else if in_word then (true, count) else (true, count + 1)
+
+/// Counts whitespace-separated non-empty words in `text`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let n = Text.count_words "one  two\tthree\nfour" // 4
+/// ```
+count_words : String -> Int
+let count_words text =
+  let (_, count) = List.fold_left word_count_step (false, 0) (String.chars text)
+  count
+
+/// Returns the substring strictly between the first occurrence of `start_delim`
+/// and the first subsequent occurrence of `end_delim`, or `None` if either
+/// delimiter is missing.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let tag = Text.between "[" "]" "hello [world]!" // Some "world"
+/// ```
+between : String -> String -> String -> Option String
+let between start_delim end_delim text =
+  let Some start_idx = String.index_of start_delim text else None
+  let after_start = start_idx + String.length start_delim
+  let rest = String.slice after_start (String.length text) text
+  let Some end_idx = String.index_of end_delim rest else None
+  Some (String.slice 0 end_idx rest)
+
+/// Prepends `prefix` to `text` unless `text` already starts with `prefix`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let url = Text.ensure_prefix "https://" "example.com" // "https://example.com"
+/// ```
+ensure_prefix : String -> String -> String
+let ensure_prefix prefix text = if String.starts_with prefix text then text else prefix ++ text
+
+/// Appends `suffix` to `text` unless `text` already ends with `suffix`.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let dir = Text.ensure_suffix "/" "/api/v1" // "/api/v1/"
+/// ```
+ensure_suffix : String -> String -> String
+let ensure_suffix suffix text = if String.ends_with suffix text then text else text ++ suffix
+
+/// Removes a single leading `prefix` from `text` if present.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let host = Text.strip_prefix "https://" "https://example.com" // "example.com"
+/// ```
+strip_prefix : String -> String -> String
+let strip_prefix prefix text =
+  if prefix != "" && String.starts_with prefix text then
+    String.slice (String.length prefix) (String.length text) text
+  else
+    text
+
+/// Removes a single trailing `suffix` from `text` if present.
+///
+/// ```flick
+/// import Flint.Text as Text
+///
+/// let stem = Text.strip_suffix ".fl" "Text.fl" // "Text"
+/// ```
+strip_suffix : String -> String -> String
+let strip_suffix suffix text =
+  if suffix != "" && String.ends_with suffix text then
+    String.slice 0 (String.length text - String.length suffix) text
+  else
+    text
