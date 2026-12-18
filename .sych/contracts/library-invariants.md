@@ -15,8 +15,9 @@ This contract summarizes the non-negotiable architectural invariants for `flick-
 - `flick check --warnings-as-errors`, `flick fmt --check`, and `flick test --forbid-only` must pass cleanly.
 
 ## 3. Opaque Domain Types with Explicit Parsing (ADR-0002, ADR-0004, ADR-0005)
-- Every invariant-bearing domain type must be declared `opaque type` (hiding constructors) with a `parse : ... -> Result <DomainError> T` constructor and explicit accessors (`value` or field getters).
+- Every invariant-bearing domain type must be declared `opaque type` (hiding constructors) with a `parse : ... -> Result <DomainError> T` (or smart) constructor and explicit accessors (`value` or field getters).
 - Never use `refined type` (rejected on Go with `FLICK-P012`) and never expose raw tuples or untyped strings/floats where a domain invariant applies.
+- Transparent `type alias` records are reserved for plain read-only converter output projections (such as `Color.Rgb8`, `Color.Hsl`, `Color.Hsv`, `Calendar.IsoWeek`, `Geo.Dms`) and configuration option records (such as `Format.DecimalOptions`) so callers can destructure fields cleanly; they are never accepted as unchecked domain inputs (any converter accepting them, such as `Geo.from_dms_lat`, validates all fields and returns `Result`).
 - Affine values such as `Temperature` are separated from signed differences (`TemperatureDelta`); monetary amounts use `std.BigDecimal` paired with an opaque ISO-4217 `Currency`.
 
 ## 4. Complement `std` Without Duplication (ADR-0003)

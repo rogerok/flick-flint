@@ -16,6 +16,16 @@ let expect_ok_semver label res check =
   | Ok ver -> check ver
   | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
 
+expect_ok_prerelease_id :
+  String ->
+  Result Semver.SemverError Semver.PrereleaseId ->
+  (Semver.PrereleaseId -> Test.Assertion) ->
+  Test.Assertion
+let expect_ok_prerelease_id label res check =
+  match res with
+  | Ok id -> check id
+  | Err err -> Test.is_true (label ++ ": unexpected error " ++ show err) false
+
 expect_ok_range :
   String ->
   Result Semver.SemverError Semver.VersionRange ->
@@ -75,22 +85,24 @@ let parsing_and_construction_tests = [
         Test.equal "0.0.0" (Semver.to_string v)
       ),
       expect_ok_semver "full" (Semver.parse "1.2.3-alpha.1.0a.--+20130313144700.001") (fun v ->
+        let pre = Semver.prerelease v
         Test.all [
           Test.equal 1 (Semver.major v),
           Test.equal 2 (Semver.minor v),
           Test.equal 3 (Semver.patch v),
+          Test.equal ["alpha", "1", "0a", "--"] (List.map Semver.prerelease_id_to_string pre),
+          Test.equal [false, true, false, false] (List.map Semver.is_numeric_prerelease_id pre),
+          Test.equal [None, Some 1, None, None] (List.map Semver.prerelease_id_as_int pre),
           Test.equal
-            [
-              Semver.Alphanumeric "alpha",
-              Semver.Numeric 1,
-              Semver.Alphanumeric "0a",
-              Semver.Alphanumeric "--",
-            ]
-            (Semver.prerelease v),
+            (Result.all (List.map Semver.parse_prerelease_id ["alpha", "1", "0a", "--"]))
+            (Ok pre),
           Test.equal ["20130313144700", "001"] (Semver.build v),
           Test.equal true (Semver.is_prerelease v),
           Test.equal "1.2.3-alpha.1.0a.--+20130313144700.001" (Semver.to_string v),
         ]
+      ),
+      expect_ok_semver "max_int32_core" (Semver.parse "2147483647.0.0") (fun v ->
+        Test.equal 2147483647 (Semver.major v)
       ),
       expect_ok_semver "hyphen_in_build_only" (Semver.parse "1.2.3+build-1-sha") (fun v ->
         Test.all [
@@ -118,6 +130,7 @@ let parsing_and_construction_tests = [
       Test.equal (Err (Semver.InvalidVersion "1.2.03")) (Semver.parse "1.2.03"),
       Test.equal (Err (Semver.InvalidVersion "-1.0.0")) (Semver.parse "-1.0.0"),
       Test.equal (Err (Semver.InvalidVersion "+1.0.0")) (Semver.parse "+1.0.0"),
+      Test.equal (Err (Semver.InvalidVersion "2147483648.0.0")) (Semver.parse "2147483648.0.0"),
       Test.equal (Err (Semver.InvalidVersion "999999999999.0.0")) (Semver.parse "999999999999.0.0"),
       Test.equal (Err (Semver.InvalidPrerelease "")) (Semver.parse "1.0.0-"),
       Test.equal (Err (Semver.InvalidPrerelease "")) (Semver.parse "1.0.0-+build"),
@@ -132,6 +145,85 @@ let parsing_and_construction_tests = [
       Test.equal (Err (Semver.InvalidBuild "")) (Semver.parse "1.0.0+a..b"),
       Test.equal (Err (Semver.InvalidBuild "a+b")) (Semver.parse "1.0.0+a+b"),
       Test.equal (Err (Semver.InvalidBuild "bad$")) (Semver.parse "1.0.0+bad$"),
+    ]
+  ),
+  Test.test "parse_prerelease_id validates identifiers and exposes opaque accessors" (fun () ->
+    Test.all [
+      expect_ok_prerelease_id "zero" (Semver.parse_prerelease_id "0") (fun id ->
+        Test.all [
+          Test.equal "0" (Semver.prerelease_id_to_string id),
+          Test.equal "0" (display id),
+          Test.equal "0" (show id),
+          Test.equal (Some 0) (Semver.prerelease_id_as_int id),
+          Test.equal true (Semver.is_numeric_prerelease_id id),
+        ]
+      ),
+      expect_ok_prerelease_id "twelve" (Semver.parse_prerelease_id "12") (fun id ->
+        Test.all [
+          Test.equal "12" (Semver.prerelease_id_to_string id),
+          Test.equal (Some 12) (Semver.prerelease_id_as_int id),
+          Test.equal true (Semver.is_numeric_prerelease_id id),
+        ]
+      ),
+      expect_ok_prerelease_id "max_int32" (Semver.parse_prerelease_id "2147483647") (fun id ->
+        Test.all [
+          Test.equal "2147483647" (Semver.prerelease_id_to_string id),
+          Test.equal (Some 2147483647) (Semver.prerelease_id_as_int id),
+          Test.equal true (Semver.is_numeric_prerelease_id id),
+        ]
+      ),
+      expect_ok_prerelease_id "alpha" (Semver.parse_prerelease_id "alpha") (fun id ->
+        Test.all [
+          Test.equal "alpha" (Semver.prerelease_id_to_string id),
+          Test.equal None (Semver.prerelease_id_as_int id),
+          Test.equal false (Semver.is_numeric_prerelease_id id),
+        ]
+      ),
+      expect_ok_prerelease_id "rc-1" (Semver.parse_prerelease_id "rc-1") (fun id ->
+        Test.all [
+          Test.equal "rc-1" (Semver.prerelease_id_to_string id),
+          Test.equal None (Semver.prerelease_id_as_int id),
+          Test.equal false (Semver.is_numeric_prerelease_id id),
+        ]
+      ),
+      // Per SemVer 2.0.0 §9, "-1" contains a hyphen (a non-digit), so it is a
+      // valid alphanumeric identifier — never a negative numeric identifier.
+      expect_ok_prerelease_id "hyphen_digit" (Semver.parse_prerelease_id "-1") (fun id ->
+        Test.all [
+          Test.equal "-1" (Semver.prerelease_id_to_string id),
+          Test.equal None (Semver.prerelease_id_as_int id),
+          Test.equal false (Semver.is_numeric_prerelease_id id),
+        ]
+      ),
+      match
+        (
+          Semver.parse_prerelease_id "2",
+          Semver.parse_prerelease_id "2",
+          Semver.parse_prerelease_id "10",
+          Semver.parse_prerelease_id "-1",
+        )
+      with
+      | (Ok n2, Ok n2_copy, Ok n10, Ok a_neg) ->
+        Test.all [
+          Test.equal LT (compare n2 n10),
+          Test.equal LT (compare n10 a_neg),
+          Test.equal n2_copy n2,
+          Test.equal false (n2 == n10),
+          Test.equal (hash n2_copy) (hash n2),
+        ]
+      | _ -> Test.is_true "prerelease comparison setup failed" false,
+      Test.equal (Err (Semver.InvalidPrerelease "")) (Semver.parse_prerelease_id ""),
+      Test.equal (Err (Semver.InvalidPrerelease "01")) (Semver.parse_prerelease_id "01"),
+      Test.equal (Err (Semver.InvalidPrerelease "00")) (Semver.parse_prerelease_id "00"),
+      Test.equal (Err (Semver.InvalidPrerelease "a_b")) (Semver.parse_prerelease_id "a_b"),
+      Test.equal (Err (Semver.InvalidPrerelease "a.b")) (Semver.parse_prerelease_id "a.b"),
+      Test.equal (Err (Semver.InvalidPrerelease " alpha")) (Semver.parse_prerelease_id " alpha"),
+      Test.equal
+        (Err (Semver.InvalidPrerelease "2147483648"))
+        (Semver.parse_prerelease_id "2147483648"),
+      Test.equal
+        (Err (Semver.InvalidPrerelease "999999999999"))
+        (Semver.parse_prerelease_id "999999999999"),
     ]
   ),
 ]

@@ -59,8 +59,8 @@ rules:
     applies_to:
       paths:
         - "src/**/*.fl"
-    statement: "Invariant-bearing domain types must be declared `opaque` with explicit `parse -> Result <DomainError> T` constructors (never `refined type`, never raw tuples or untyped strings)."
-    rationale: "Opaque ADTs compile across `js`, `vm`, and `go` without `FLICK-P012` errors and enforce invariants at construction with structured domain errors (ADR-0002)."
+    statement: "Invariant-bearing domain types must be declared `opaque` with explicit `parse -> Result <DomainError> T` (or smart) constructors (never `refined type`, never raw tuples or untyped strings). Transparent `type alias` records are permitted for plain read-only output projections returned by converters (such as `Color.Rgb8`, `Color.Hsl`, `Color.Hsv`, `Calendar.IsoWeek`, `Geo.Dms`) and configuration option records (such as `Format.DecimalOptions`) provided they are never accepted as unchecked domain inputs."
+    rationale: "Opaque ADTs compile across `js`, `vm`, and `go` without `FLICK-P012` errors and enforce invariants at construction with structured domain errors, while transparent projection and option record aliases let callers destructure converter outputs or pass options ergonomically without allowing unchecked domain values (ADR-0002)."
     contract_refs:
       - ".sych/contracts/library-invariants.md"
     acceptance:
@@ -69,7 +69,8 @@ rules:
         - static
       criteria:
         - "Every invariant-bearing domain type is declared `opaque` and hides its constructors."
-        - "Construction goes through `parse` (or smart constructors) returning `Result <DomainError> T`, with no `refined type`."
+        - "Construction of invariant-bearing domain types goes through `parse` (or smart constructors) returning `Result <DomainError> T`, with no `refined type`."
+        - "Transparent `type alias` records (such as `Rgb8`, `Hsl`, `Hsv`, `IsoWeek`, `Dms`, `DecimalOptions`) serve only as plain read-only projection or option records and are never accepted as unchecked domain inputs."
 
   - id: FLINT-04
     version: 1

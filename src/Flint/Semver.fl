@@ -6,6 +6,12 @@
 /// SemVer 2.0.0 §10–§11 and ignore build metadata so that `a == b` always agrees
 /// with `compare a b == EQ`. Use `exact_equal` when build metadata must also match.
 ///
+/// Numeric version components (`major`, `minor`, `patch`) and numeric prerelease
+/// identifiers are represented as Flick 32-bit signed `Int` values in
+/// `0..2147483647` (`Int.max_value`). Inputs with larger numeric values (such as
+/// `"999999999999"`) are rejected at parse time with `InvalidVersion` or
+/// `InvalidPrerelease`.
+///
 /// ```flick
 /// import Flint.Semver as Semver
 ///
@@ -13,7 +19,7 @@
 /// let range = Semver.parse_range "^1.2.0"
 /// ```
 module Flint.Semver exposing (
-  PrereleaseId(..),
+  PrereleaseId,
   Semver,
   SemverError(..),
   VersionRange,
@@ -22,15 +28,19 @@ module Flint.Semver exposing (
   bump_minor,
   bump_patch,
   exact_equal,
+  is_numeric_prerelease_id,
   is_prerelease,
   json,
   major,
   make,
   minor,
   parse,
+  parse_prerelease_id,
   parse_range,
   patch,
   prerelease,
+  prerelease_id_as_int,
+  prerelease_id_to_string,
   range_json,
   satisfies,
   to_string,
@@ -41,14 +51,29 @@ module Flint.Semver exposing (
 import Codec
 import Flint.Internal.Ascii as Ascii
 
-/// A single dot-separated SemVer 2.0.0 prerelease identifier.
+/// A validated dot-separated SemVer 2.0.0 prerelease identifier.
 ///
-/// Numeric identifiers compare numerically and always sort before alphanumeric
-/// identifiers, which compare lexically in ASCII sort order.
-type PrereleaseId = Numeric Int | Alphanumeric String
-  deriving Eq, Show
+/// Numeric identifiers hold non-negative 32-bit `Int` values (`0..2147483647`),
+/// compare numerically, and always sort before alphanumeric identifiers, which
+/// compare lexically in ASCII sort order. Construct values with
+/// `parse_prerelease_id`.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let num = Semver.parse_prerelease_id "12"
+/// let label = Semver.parse_prerelease_id "rc-1"
+/// ```
+opaque type PrereleaseId = Numeric Int | Alphanumeric String
 
 /// Failure modes returned by `Semver` constructors, parsers, builders, and range parsers.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let bad_ver = Semver.parse "v1.0.0" // Err (Semver.InvalidVersion "v1.0.0")
+/// let bad_neg = Semver.make (-1) 0 0 // Err (Semver.NegativeComponent "major" (-1))
+/// ```
 type SemverError =
   | InvalidVersion String
   | InvalidPrerelease String
@@ -68,7 +93,15 @@ type alias SemverFields = {
 /// A validated Semantic Version 2.0.0 value.
 ///
 /// `Eq`, `Ord`, and `Hash` ignore build metadata per SemVer 2.0.0 §10–§11;
-/// use `exact_equal` to compare build metadata as well.
+/// use `exact_equal` to compare build metadata as well. Numeric components
+/// (`major`, `minor`, `patch`) are bounded by Flick's non-negative 32-bit
+/// signed `Int` range (`0..2147483647`).
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let v = Semver.parse "1.2.3-alpha.1+build.42"
+/// ```
 opaque type Semver = Semver SemverFields
 
 type RangeOp = OpEq | OpLt | OpLe | OpGt | OpGe | OpCaret | OpTilde
@@ -79,13 +112,56 @@ type Comparator = Any | Comp RangeOp Semver
 
 /// A parsed SemVer version range expressed as OR-joined (`||`) conjunctions of
 /// whitespace-separated comparators (`*`, `=`, `<`, `<=`, `>`, `>=`, `^`, `~`).
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let range = Semver.parse_range "^1.2.0 || >=2.0.0 <3.0.0"
+/// ```
 opaque type VersionRange = VersionRange (List (List Comparator))
 
+/// Formats a `PrereleaseId` back to its canonical SemVer 2.0.0 token string.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let text = Result.map Semver.prerelease_id_to_string (Semver.parse_prerelease_id "rc-1") // Ok "rc-1"
+/// ```
 prerelease_id_to_string : PrereleaseId -> String
 let prerelease_id_to_string id =
   match id with
   | Numeric n -> Int.to_string n
   | Alphanumeric s -> s
+
+/// Returns `Some n` when the `PrereleaseId` is numeric (`0..2147483647`), or
+/// `None` when it is alphanumeric.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let n = Result.map Semver.prerelease_id_as_int (Semver.parse_prerelease_id "12") // Ok (Some 12)
+/// let a = Result.map Semver.prerelease_id_as_int (Semver.parse_prerelease_id "alpha") // Ok None
+/// ```
+prerelease_id_as_int : PrereleaseId -> Option Int
+let prerelease_id_as_int id =
+  match id with
+  | Numeric n -> Some n
+  | Alphanumeric _ -> None
+
+/// Returns `true` when the `PrereleaseId` is numeric, or `false` when it is
+/// alphanumeric.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let yes = Result.map Semver.is_numeric_prerelease_id (Semver.parse_prerelease_id "0") // Ok true
+/// let no = Result.map Semver.is_numeric_prerelease_id (Semver.parse_prerelease_id "rc-1") // Ok false
+/// ```
+is_numeric_prerelease_id : PrereleaseId -> Bool
+let is_numeric_prerelease_id id =
+  match id with
+  | Numeric _ -> true
+  | Alphanumeric _ -> false
 
 compare_prerelease_id : PrereleaseId -> PrereleaseId -> Ordering
 let compare_prerelease_id a b =
@@ -95,6 +171,9 @@ let compare_prerelease_id a b =
   | (Alphanumeric _, Numeric _) -> GT
   | (Alphanumeric x, Alphanumeric y) -> compare x y
 
+instance Eq PrereleaseId =
+  let eq a b = compare_prerelease_id a b == EQ
+
 instance Ord PrereleaseId =
   let compare a b = compare_prerelease_id a b
 
@@ -103,6 +182,9 @@ instance Hash PrereleaseId =
     match id with
     | Numeric n -> hash n * 31 + 1
     | Alphanumeric s -> hash s * 31 + 2
+
+instance Show PrereleaseId =
+  let show id = prerelease_id_to_string id
 
 instance Display PrereleaseId =
   let display id = prerelease_id_to_string id
@@ -195,8 +277,9 @@ instance Show VersionRange =
 instance Display VersionRange =
   let display r = range_to_string r
 
-/// Constructs a release `Semver` from non-negative `major`, `minor`, and `patch`
-/// components with empty prerelease and build metadata.
+/// Constructs a release `Semver` from non-negative 32-bit `Int` `major`,
+/// `minor`, and `patch` components (`0..2147483647`) with empty prerelease and
+/// build metadata.
 ///
 /// ```flick
 /// import Flint.Semver as Semver
@@ -234,6 +317,23 @@ let parse_strict_uint text =
     | Some n -> if n >= 0 then Some n else None
     | None -> None
 
+/// Parses a single dot-separated SemVer 2.0.0 §9 prerelease identifier.
+///
+/// All-digit identifiers must have no leading zeros (other than `"0"`) and fit
+/// in Flick's non-negative 32-bit signed `Int` range (`0..2147483647`).
+/// Identifiers containing at least one ASCII letter or hyphen (`-`) are parsed
+/// as alphanumeric (so `"-1"` and `"rc-1"` are alphanumeric, not numeric).
+/// Empty strings, leading-zero numeric tokens (`"01"`), values exceeding
+/// `2147483647`, and disallowed characters (such as `"a_b"`) return
+/// `Err (InvalidPrerelease raw)`.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let num = Semver.parse_prerelease_id "12"
+/// let alpha = Semver.parse_prerelease_id "rc-1"
+/// let bad = Semver.parse_prerelease_id "01" // Err (Semver.InvalidPrerelease "01")
+/// ```
 parse_prerelease_id : String -> Result SemverError PrereleaseId
 let parse_prerelease_id raw =
   if not (is_valid_ident raw) then
@@ -283,8 +383,10 @@ let parse_core raw core =
 /// Parses a strict SemVer 2.0.0 string (`MAJOR.MINOR.PATCH[-PRERELEASE][+BUILD]`).
 ///
 /// Rejects leading `"v"`, surrounding whitespace, leading zeros in numeric
-/// components or numeric prerelease identifiers, empty identifiers, and
-/// non-ASCII or disallowed characters.
+/// components or numeric prerelease identifiers, empty identifiers, non-ASCII
+/// or disallowed characters, and numeric components or numeric prerelease
+/// identifiers outside Flick's non-negative 32-bit signed `Int` range
+/// (`0..2147483647`, so e.g. `"999999999999.0.0"` fails).
 ///
 /// ```flick
 /// import Flint.Semver as Semver
@@ -313,26 +415,64 @@ let parse raw =
   | (_, _, Err err) -> Err err
 
 /// Returns the major version component.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let maj = Result.map Semver.major (Semver.parse "1.2.3") // Ok 1
+/// ```
 major : Semver -> Int
 let major (Semver v) = v.major
 
 /// Returns the minor version component.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let min = Result.map Semver.minor (Semver.parse "1.2.3") // Ok 2
+/// ```
 minor : Semver -> Int
 let minor (Semver v) = v.minor
 
 /// Returns the patch version component.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let pat = Result.map Semver.patch (Semver.parse "1.2.3") // Ok 3
+/// ```
 patch : Semver -> Int
 let patch (Semver v) = v.patch
 
 /// Returns the list of prerelease identifiers (empty for normal releases).
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let ids =
+///   Semver.parse "1.2.3-rc.1"
+///   |> Result.map (fun v -> List.map Semver.prerelease_id_to_string (Semver.prerelease v))
+/// ```
 prerelease : Semver -> List PrereleaseId
 let prerelease (Semver v) = v.prerelease
 
 /// Returns the list of build metadata identifiers.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let meta = Result.map Semver.build (Semver.parse "1.2.3+sha.5114f85") // Ok ["sha", "5114f85"]
+/// ```
 build : Semver -> List String
 let build (Semver v) = v.build
 
 /// Returns `true` when the version carries one or more prerelease identifiers.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let pre = Result.map Semver.is_prerelease (Semver.parse "1.0.0-alpha") // Ok true
+/// ```
 is_prerelease : Semver -> Bool
 let is_prerelease (Semver v) = not (List.is_empty v.prerelease)
 
@@ -359,6 +499,15 @@ let to_string (Semver v) =
 ///
 /// Unlike `==` (which follows SemVer 2.0.0 §10–§11 and ignores build metadata),
 /// `exact_equal` returns `false` when build metadata differs.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let same =
+///   match (Semver.parse "1.0.0+001", Semver.parse "1.0.0+002") with
+///   | (Ok a, Ok b) -> Semver.exact_equal a b // false
+///   | _ -> false
+/// ```
 exact_equal : Semver -> Semver -> Bool
 let exact_equal (Semver a) (Semver b) =
   a.major == b.major
@@ -413,17 +562,35 @@ let with_build ids (Semver v) =
 
 /// Increments the major version, resetting minor and patch to `0` and clearing
 /// prerelease and build metadata.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let next = Result.map (fun v -> Semver.to_string (Semver.bump_major v)) (Semver.parse "1.2.3-rc.1") // Ok "2.0.0"
+/// ```
 bump_major : Semver -> Semver
 let bump_major (Semver v) =
   Semver { major = v.major + 1; minor = 0; patch = 0; prerelease = []; build = [] }
 
 /// Increments the minor version, resetting patch to `0` and clearing prerelease
 /// and build metadata.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let next = Result.map (fun v -> Semver.to_string (Semver.bump_minor v)) (Semver.parse "1.2.3") // Ok "1.3.0"
+/// ```
 bump_minor : Semver -> Semver
 let bump_minor (Semver v) =
   Semver { major = v.major; minor = v.minor + 1; patch = 0; prerelease = []; build = [] }
 
 /// Increments the patch version and clears prerelease and build metadata.
+///
+/// ```flick
+/// import Flint.Semver as Semver
+///
+/// let next = Result.map (fun v -> Semver.to_string (Semver.bump_patch v)) (Semver.parse "1.2.3") // Ok "1.2.4"
+/// ```
 bump_patch : Semver -> Semver
 let bump_patch (Semver v) =
   Semver { major = v.major; minor = v.minor; patch = v.patch + 1; prerelease = []; build = [] }
@@ -575,6 +742,13 @@ let satisfies (VersionRange clauses) version = List.any (satisfies_clause _ vers
 
 /// JSON codec encoding a `Semver` as a canonical SemVer 2.0.0 string and
 /// decoding with `parse`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Semver as Semver
+///
+/// let encoded = Semver.parse "1.2.3" |> Result.map (Codec.encode_result Semver.json)
+/// ```
 json : PureCodec Json Semver
 let json =
   Codec.transform_result
@@ -588,6 +762,13 @@ let json =
 
 /// JSON codec encoding a `VersionRange` as a canonical range string and
 /// decoding with `parse_range`.
+///
+/// ```flick
+/// import Codec
+/// import Flint.Semver as Semver
+///
+/// let encoded = Semver.parse_range "^1.2.0" |> Result.map (Codec.encode_result Semver.range_json)
+/// ```
 range_json : PureCodec Json VersionRange
 let range_json =
   Codec.transform_result

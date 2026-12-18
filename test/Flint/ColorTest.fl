@@ -141,6 +141,13 @@ let hex_and_css_tests = [
           Test.is_true "rad hue matches cyan" (color_approx_eq 1e-9 expected c)
         )
       ),
+      Test.equal (Color.from_rgb 0.0 1.0 0.0) (Color.parse_css "hsl(+120, 100%, 50%)"),
+      Test.equal (Color.from_rgba 1.0 0.0 0.0 0.5) (Color.parse_css "rgba(+255, +0, +0, +.5)"),
+      Test.equal (Color.from_rgba 1.0 0.0 0.0 1.0) (Color.parse_css "rgba(255, 0, 0, +1)"),
+      Test.equal (Color.from_rgb 1.0 0.0 0.0) (Color.parse_css "rgb(2.55e+2, 0, 0)"),
+      Test.equal (Color.from_rgb 0.0 1.0 0.0) (Color.parse_css "hsl(1.2e+2deg, 1e+2%, 5e+1%)"),
+      Test.equal (Color.from_rgba 1.0 0.0 0.0 0.5) (Color.parse_css "rgba(255, 0, 0, 5e-1)"),
+      Test.equal (Color.from_rgb8 100 0 0) (Color.parse_css "rgb(1E2, 0, 0)"),
     ]
   ),
   Test.test "parse_css rejects invalid syntax and out-of-range values" (fun () ->
@@ -152,6 +159,12 @@ let hex_and_css_tests = [
         (Err (Color.InvalidCssColor "rgb(1, 2, 3 / 0.5)"))
         (Color.parse_css "rgb(1, 2, 3 / 0.5)"),
       Test.equal (Err (Color.InvalidCssColor "rgb(NaN, 0, 0)")) (Color.parse_css "rgb(NaN, 0, 0)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(1e, 0, 0)")) (Color.parse_css "rgb(1e, 0, 0)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(1E, 0, 0)")) (Color.parse_css "rgb(1E, 0, 0)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(1e+, 0, 0)")) (Color.parse_css "rgb(1e+, 0, 0)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(1e-, 0, 0)")) (Color.parse_css "rgb(1e-, 0, 0)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(1., 0, 0)")) (Color.parse_css "rgb(1., 0, 0)"),
+      Test.equal (Err (Color.InvalidCssColor "rgb(+, 0, 0)")) (Color.parse_css "rgb(+, 0, 0)"),
       Test.equal
         (Err (Color.InvalidCssColor "hsl(120, 100, 50%)"))
         (Color.parse_css "hsl(120, 100, 50%)"),
@@ -174,6 +187,24 @@ let hex_and_css_tests = [
           Test.equal "rgb(0, 255, 0)" (Color.to_css_rgb c),
           Test.equal "rgba(0, 255, 0, 0.5)" (Color.to_css_rgba c),
           Test.equal "hsla(120, 100%, 50%, 0.5)" (Color.to_css_hsl c),
+        ]
+      ),
+      expect_ok_color "near_opaque" (Color.from_rgba 1.0 0.0 0.0 0.99999) (fun c ->
+        Test.all [
+          Test.equal "rgba(255, 0, 0, 1)" (Color.to_css_rgba c),
+          Test.equal "hsl(0, 100%, 50%)" (Color.to_css_hsl c),
+        ]
+      ),
+      expect_ok_color "below_round_opaque" (Color.from_rgba 1.0 0.0 0.0 0.9999) (fun c ->
+        Test.all [
+          Test.equal "rgba(255, 0, 0, 0.9999)" (Color.to_css_rgba c),
+          Test.equal "hsla(0, 100%, 50%, 0.9999)" (Color.to_css_hsl c),
+        ]
+      ),
+      expect_ok_color "transparent" (Color.from_rgba 1.0 0.0 0.0 0.0) (fun c ->
+        Test.all [
+          Test.equal "rgba(255, 0, 0, 0)" (Color.to_css_rgba c),
+          Test.equal "hsla(0, 100%, 50%, 0)" (Color.to_css_hsl c),
         ]
       ),
     ]
